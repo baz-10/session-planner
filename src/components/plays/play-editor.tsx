@@ -26,6 +26,7 @@ import {
   createPlayDiagramDataUrl,
   getCourtSurfaceImageSource,
   getPlayerTokenAppearance,
+  getPlayerTokenLabel,
 } from '@/lib/plays/play-diagram-render';
 import {
   getPlayEditorThemeChrome,
@@ -166,7 +167,7 @@ function isPlayerObjectType(type: PlayObjectType): boolean {
 }
 
 function formatObjectLabel(object: PlayObject): string {
-  return object.label || object.type;
+  return getPlayerTokenLabel(object) || object.type;
 }
 
 function cloneDiagram(diagram: BasketballPlayDocument): BasketballPlayDocument {
@@ -2160,8 +2161,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                 const isBallOwner =
                   currentBallOwnerObjectId === object.id &&
                   (isOffense || isDefense);
-                const displayLabel =
-                  isDefense && object.label ? object.label.replace(/^X/i, '') || 'X' : object.label;
+                const displayLabel = getPlayerTokenLabel(object);
                 const tokenAppearance = getPlayerTokenAppearance(editorTheme, object.type);
                 const tokenStroke = tokenAppearance.stroke;
                 const tokenFill = tokenAppearance.fill;
@@ -2526,10 +2526,10 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                   key={`x-${number}`}
                   onClick={() => addObject('defense_player', `X${number}`)}
                   disabled={!editingEnabled}
-                  title={`Add defense player X${number}`}
-                  className="h-8 w-8 rounded-full border-[2.5px] border-red-800 bg-red-50 text-[11px] font-semibold text-red-800 shadow-sm disabled:opacity-50"
+                  title={`Add defense player x${number}`}
+                  className="h-8 w-8 rounded-full border-[2.5px] border-red-800 bg-red-600 text-[11px] font-semibold text-white shadow-sm disabled:opacity-50"
                 >
-                  X{number}
+                  x{number}
                 </button>
               ))}
             </div>
