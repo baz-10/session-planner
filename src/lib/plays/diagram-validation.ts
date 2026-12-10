@@ -116,6 +116,10 @@ export function validateBasketballPlayDocument(
       return { valid: false, error: 'Phase id and name are required' };
     }
 
+    if (phase.notes !== undefined && typeof phase.notes !== 'string') {
+      return { valid: false, error: `Phase ${phase.name} has invalid coaching notes` };
+    }
+
     if (!Array.isArray(phase.objects) || !phase.objects.every(isValidObject)) {
       return { valid: false, error: `Phase ${phase.name} has invalid objects` };
     }

@@ -24,17 +24,18 @@ const STALE_PLAY_ERROR = 'Play access changed. Refresh the library and try again
 
 export function usePlays() {
   const { user, currentTeam } = useAuth();
+  const teamId = currentTeam?.id;
   const supabase = getBrowserSupabaseClient();
   const [isLoading, setIsLoading] = useState(false);
 
   const getPlays = useCallback(
     async (filters: PlayFilters = {}, options: PlayReadOptions = {}): Promise<Play[]> => {
-      if (!currentTeam) return [];
+      if (!teamId) return [];
 
       let query = supabase
         .from('plays')
         .select('*')
-        .eq('team_id', currentTeam.id)
+        .eq('team_id', teamId)
         .order('updated_at', { ascending: false });
 
       if (filters.playType) {
@@ -61,18 +62,18 @@ export function usePlays() {
 
       return (data || []) as Play[];
     },
-    [supabase, currentTeam]
+    [supabase, teamId]
   );
 
   const getPlay = useCallback(
     async (playId: string): Promise<Play | null> => {
-      if (!currentTeam) return null;
+      if (!teamId) return null;
 
       const { data, error } = await supabase
         .from('plays')
         .select('*')
         .eq('id', playId)
-        .eq('team_id', currentTeam.id)
+        .eq('team_id', teamId)
         .single();
 
       if (error || !data) {
@@ -82,7 +83,7 @@ export function usePlays() {
 
       return data as Play;
     },
-    [supabase, currentTeam]
+    [supabase, teamId]
   );
 
   const createPlay = useCallback(
@@ -144,18 +145,20 @@ export function usePlays() {
       setIsLoading(true);
 
       try {
-        const { error, count } = await supabase
+        const { data, error } = await supabase
           .from('plays')
-          .update(updates, { count: 'exact' })
+          .update(updates)
           .eq('id', playId)
-          .eq('team_id', currentTeam.id);
+          .eq('team_id', currentTeam.id)
+          .select('id')
+          .single();
 
         if (error) {
           console.error('Error updating play:', error);
           return { success: false, error: error.message || 'Failed to update play' };
         }
 
-        if (count === 0) {
+        if (!data || data.id !== playId) {
           return { success: false, error: STALE_PLAY_ERROR };
         }
 

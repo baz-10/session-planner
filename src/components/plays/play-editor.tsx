@@ -5,6 +5,8 @@ import { useRouter } from 'next/navigation';
 import { useAuth } from '@/contexts/auth-context';
 import { usePlays } from '@/hooks/use-plays';
 import { usePlayEditorTheme } from '@/hooks/use-play-editor-theme';
+import { usePlayEditorHistory, type EditablePlayState } from '@/hooks/use-play-editor-history';
+import { PlayDiagramPreview } from './play-diagram-preview';
 import {
   Toast,
   ToastClose,
@@ -88,18 +90,6 @@ interface EditorToast {
 interface PlayEditorProps {
   playId?: string;
   initialTemplateId?: string;
-}
-
-interface EditablePlayState {
-  id?: string;
-  name: string;
-  description: string;
-  playType: PlayType;
-  courtTemplate: CourtTemplate;
-  tagsInput: string;
-  diagram: BasketballPlayDocument;
-  version: number;
-  thumbnailDataUrl: string | null;
 }
 
 interface PlaybackState {
@@ -186,6 +176,7 @@ function cloneDiagram(diagram: BasketballPlayDocument): BasketballPlayDocument {
     phases: diagram.phases.map((phase) => ({
       id: phase.id,
       name: phase.name,
+      notes: phase.notes,
       ballOwnerObjectId: phase.ballOwnerObjectId,
       objects: phase.objects.map((object) => ({
         ...object,
@@ -206,22 +197,6 @@ function cloneDiagram(diagram: BasketballPlayDocument): BasketballPlayDocument {
   };
 }
 
-function normalizeDiagram(
-  candidate: unknown,
-  fallbackCourtTemplate: CourtTemplate
-): BasketballPlayDocument {
-  const validation = validateBasketballPlayDocument(candidate);
-  if (validation.valid) {
-    return cloneDiagram(candidate as BasketballPlayDocument);
-  }
-
-  return {
-    schemaVersion: 1,
-    courtTemplate: fallbackCourtTemplate,
-    phases: [createEmptyPhase('Phase 1')],
-  };
-}
-
 function defaultStateFromTemplate(template: PlayTemplate): EditablePlayState {
   return {
     name: template.name,
@@ -238,20 +213,24 @@ function defaultStateFromTemplate(template: PlayTemplate): EditablePlayState {
 export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
   const router = useRouter();
   const stageRef = useRef<any>(null);
+  const courtContainerRef = useRef<HTMLDivElement | null>(null);
   const rafRef = useRef<number | null>(null);
   const lastFrameTsRef = useRef<number | null>(null);
+  const saveInFlightRef = useRef(false);
   const { currentTeam, teamMemberships } = useAuth();
   const { getPlay, createPlay, updatePlay, isLoading } = usePlays();
   const { theme: editorTheme, setTheme: setEditorTheme } = usePlayEditorTheme();
 
   const [isSaving, setIsSaving] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadedPlayKey, setLoadedPlayKey] = useState<string | null>(null);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [activePhaseIndex, setActivePhaseIndex] = useState(0);
   const [selectedObjectId, setSelectedObjectId] = useState<string | null>(null);
   const [selectedActionId, setSelectedActionId] = useState<string | null>(null);
   const [selectedActionType, setSelectedActionType] = useState<ActionType>('cut');
   const [isMobile, setIsMobile] = useState(false);
+  const [availableCourtSize, setAvailableCourtSize] = useState(DESKTOP_STAGE_SIZE);
   const [templateToLoad, setTemplateToLoad] = useState('');
   const [toasts, setToasts] = useState<EditorToast[]>([]);
   const [courtImage, setCourtImage] = useState<HTMLImageElement | null>(null);
@@ -263,21 +242,23 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
     elapsedMs: 0,
   });
 
-  const [play, setPlay] = useState<EditablePlayState>(() =>
+  const { play, setPlay, resetPlay, recordSavedPlay, undo, redo, canUndo, canRedo } = usePlayEditorHistory(() =>
     defaultStateFromTemplate(getTemplateById(initialTemplateId))
   );
 
-  const stageSize = isMobile ? MOBILE_STAGE_SIZE : DESKTOP_STAGE_SIZE;
+  const stageSize = Math.max(160, Math.min(isMobile ? MOBILE_STAGE_SIZE : DESKTOP_STAGE_SIZE, availableCourtSize));
   const themeChrome = useMemo(
     () => getPlayEditorThemeChrome(editorTheme),
     [editorTheme]
   );
 
   const membership = teamMemberships.find((item) => item.team.id === currentTeam?.id);
+  const playKey = playId && currentTeam ? `${currentTeam.id}:${playId}` : null;
+  const isPlayLoading = !!playId && (!playKey || loadedPlayKey !== playKey);
   const canEdit = membership?.role === 'coach' || membership?.role === 'admin';
   const isPlaybackPreviewing =
     playbackState.isPlaying || playbackState.elapsedMs > 0;
-  const editingEnabled = canEdit && !isMobile && !isPlaybackPreviewing;
+  const editingEnabled = canEdit && !isMobile && !isPlaybackPreviewing && !isPlayLoading && !isSaving;
   const readOnlyMessage = !canEdit
     ? 'You can view this play, but only coaches/admins can edit plays.'
     : isMobile
@@ -352,6 +333,10 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
     () => activePhase?.actions.find((action) => action.id === selectedActionId) || null,
     [activePhase, selectedActionId]
   );
+  const actionSource = activePhase.objects.find((object) => object.id === selectedObjectId)
+    || activePhase.objects.find((object) => object.id === selectedAction?.fromObjectId)
+    || activePhase.objects.find((object) => object.id === activePhase.ballOwnerObjectId)
+    || activePhase.objects[0];
 
   const showToast = useCallback(
     (title: string, description: string | undefined, variant: ToastVariant) => {
@@ -374,6 +359,17 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
     window.addEventListener('resize', updateLayout);
     return () => window.removeEventListener('resize', updateLayout);
   }, []);
+
+  useEffect(() => {
+    const container = courtContainerRef.current;
+    if (!container) return;
+    const updateSize = () => setAvailableCourtSize(Math.floor(container.clientWidth));
+    updateSize();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(updateSize);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [isPlayLoading, loadError]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -410,44 +406,60 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
   useEffect(() => {
     let cancelled = false;
 
-    if (!playId) {
+    if (!playId || !playKey) {
       return () => {
         cancelled = true;
       };
     }
 
     const load = async () => {
-      const data = await getPlay(playId);
-      if (cancelled) return;
+      setLoadError(null);
+      setLoadedPlayKey(null);
+      try {
+        const data = await getPlay(playId);
+        if (cancelled) return;
 
-      if (!data) {
-        setLoadError('Play not found or you do not have access to it.');
-        return;
-      }
+        if (!data) {
+          setLoadError('Play not found or you do not have access to it.');
+          return;
+        }
 
-      setPlay({
-        id: data.id,
-        name: data.name,
-        description: data.description || '',
-        playType: data.play_type,
-        courtTemplate: data.court_template,
-        tagsInput: (data.tags || []).join(', '),
-        diagram: normalizeDiagram(data.diagram, data.court_template),
-        version: data.version,
-        thumbnailDataUrl: data.thumbnail_data_url,
-      });
-      setActivePhaseIndex(0);
-      setHasUnsavedChanges(false);
-      setPlaybackState({
-        isPlaying: false,
-        phaseIndex: 0,
-        elapsedMs: 0,
-      });
-      if (rafRef.current !== null) {
-        window.cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
+        const validation = validateBasketballPlayDocument(data.diagram);
+        if (!validation.valid) {
+          setLoadError(`This saved diagram could not be opened: ${validation.error}. The saved play has not been changed.`);
+          return;
+        }
+
+        resetPlay({
+          id: data.id,
+          name: data.name,
+          description: data.description || '',
+          playType: data.play_type,
+          courtTemplate: data.court_template,
+          tagsInput: (data.tags || []).join(', '),
+          diagram: cloneDiagram(data.diagram),
+          version: data.version,
+          thumbnailDataUrl: data.thumbnail_data_url,
+        });
+        setActivePhaseIndex(0);
+        setHasUnsavedChanges(false);
+        setPlaybackState({
+          isPlaying: false,
+          phaseIndex: 0,
+          elapsedMs: 0,
+        });
+        if (rafRef.current !== null) {
+          window.cancelAnimationFrame(rafRef.current);
+          rafRef.current = null;
+        }
+        lastFrameTsRef.current = null;
+        setLoadedPlayKey(playKey);
+      } catch (error) {
+        if (!cancelled) {
+          console.error('Unable to load play:', error);
+          setLoadError('This play could not be loaded. Reload the page to try again.');
+        }
       }
-      lastFrameTsRef.current = null;
     };
 
     void load();
@@ -455,7 +467,17 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
     return () => {
       cancelled = true;
     };
-  }, [playId, getPlay]);
+  }, [playId, playKey, getPlay, resetPlay]);
+
+  useEffect(() => {
+    if (!hasUnsavedChanges) return;
+    const warnBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warnBeforeUnload);
+    return () => window.removeEventListener('beforeunload', warnBeforeUnload);
+  }, [hasUnsavedChanges]);
 
   const markChanged = useCallback(() => {
     setHasUnsavedChanges(true);
@@ -463,10 +485,9 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
       ...prev,
       isPlaying: false,
       elapsedMs: 0,
-      phaseIndex: safeActivePhaseIndex,
     }));
     lastFrameTsRef.current = null;
-  }, [safeActivePhaseIndex]);
+  }, []);
 
   const stopAnimationLoop = useCallback(() => {
     if (rafRef.current !== null) {
@@ -475,6 +496,15 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
     }
     lastFrameTsRef.current = null;
   }, []);
+
+  const restoreEdit = useCallback((direction: 'undo' | 'redo') => {
+    if (!editingEnabled || (direction === 'undo' ? !canUndo : !canRedo)) return;
+    if (direction === 'undo') undo();
+    else redo();
+    setSelectedObjectId(null);
+    setSelectedActionId(null);
+    markChanged();
+  }, [editingEnabled, canUndo, canRedo, undo, redo, markChanged]);
 
   const jumpToPhase = useCallback(
     (nextPhaseIndex: number) => {
@@ -610,13 +640,10 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
   ]);
 
   useEffect(() => {
-    if (!isPlaybackPreviewing) {
-      return;
-    }
     if (playbackState.phaseIndex !== safeActivePhaseIndex) {
       setActivePhaseIndex(playbackState.phaseIndex);
     }
-  }, [isPlaybackPreviewing, playbackState.phaseIndex, safeActivePhaseIndex]);
+  }, [playbackState.phaseIndex, safeActivePhaseIndex]);
 
   useEffect(() => {
     if (safeActivePhaseIndex !== activePhaseIndex) {
@@ -653,7 +680,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
       });
       markChanged();
     },
-    [markChanged, safeActivePhaseIndex]
+    [markChanged, safeActivePhaseIndex, setPlay]
   );
 
   const updatePhaseName = useCallback(
@@ -669,7 +696,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
       }));
       markChanged();
     },
-    [markChanged]
+    [markChanged, setPlay]
   );
 
   const addObject = useCallback(
@@ -723,31 +750,29 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
     (type: ActionType) => {
       if (!activePhase || !editingEnabled) return;
 
-      const sourceObject =
-        activePhase.objects.find((obj) => obj.id === selectedObjectId) || activePhase.objects[0];
+      const sourceObject = actionSource;
 
       if (!sourceObject) {
         showToast('Add a player first', 'Place an object on court before creating an action.', 'warning');
         return;
       }
 
+      const targetObject = type === 'pass' || type === 'handoff'
+        ? activePhase.objects.find(
+            (object) => isPlayerObjectType(object.type) && object.id !== sourceObject.id
+          )
+        : undefined;
+
       const nextAction: PlayAction = {
         id: uid('act'),
         type,
         from: { ...sourceObject.position },
-        to: {
+        to: targetObject ? { ...targetObject.position } : {
           x: clamp(sourceObject.position.x + 140),
           y: clamp(sourceObject.position.y - 80),
         },
         fromObjectId: sourceObject.id,
-        toObjectId:
-          type === 'pass' || type === 'handoff'
-            ? activePhase.objects.find(
-                (object) =>
-                  isPlayerObjectType(object.type) &&
-                  object.id !== sourceObject.id
-              )?.id
-            : undefined,
+        toObjectId: targetObject?.id,
         animation: {
           trigger: 'after_previous',
           durationMs: DEFAULT_ACTION_DURATION_MS,
@@ -759,9 +784,10 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
         actions: [...activePhase.actions, nextAction],
       });
       setSelectedActionId(nextAction.id);
+      setSelectedObjectId(null);
       setSelectedActionType(type);
     },
-    [activePhase, editingEnabled, selectedObjectId, showToast, updateActivePhase]
+    [activePhase, actionSource, editingEnabled, showToast, updateActivePhase]
   );
 
   const removeSelectedObject = useCallback(() => {
@@ -795,8 +821,6 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
     if (!editingEnabled) return;
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Backspace' && event.key !== 'Delete') return;
-
       const target = event.target as HTMLElement | null;
       if (
         target &&
@@ -807,6 +831,13 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
       ) {
         return;
       }
+
+      if ((event.metaKey || event.ctrlKey) && ['z', 'y'].includes(event.key.toLowerCase())) {
+        event.preventDefault();
+        restoreEdit(event.shiftKey || event.key.toLowerCase() === 'y' ? 'redo' : 'undo');
+        return;
+      }
+      if (event.key !== 'Backspace' && event.key !== 'Delete') return;
 
       if (selectedObjectId) {
         event.preventDefault();
@@ -822,7 +853,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [editingEnabled, selectedObjectId, selectedActionId, removeSelectedObject, removeSelectedAction]);
+  }, [editingEnabled, selectedObjectId, selectedActionId, removeSelectedObject, removeSelectedAction, restoreEdit]);
 
   const duplicatePhase = useCallback(
     (clearActions = false) => {
@@ -857,6 +888,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
       const nextPhase: PlayPhase = {
         id: uid('phase'),
         name: `Phase ${play.diagram.phases.length + 1}`,
+        notes: activePhase.notes,
         objects,
         actions,
         ballOwnerObjectId: nextBallOwnerObjectId,
@@ -886,6 +918,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
       play.diagram.phases.length,
       safeActivePhaseIndex,
       stopAnimationLoop,
+      setPlay,
     ]
   );
 
@@ -908,7 +941,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
     });
     stopAnimationLoop();
     markChanged();
-  }, [editingEnabled, markChanged, play.diagram.phases.length, stopAnimationLoop]);
+  }, [editingEnabled, markChanged, play.diagram.phases.length, stopAnimationLoop, setPlay]);
 
   const removePhase = useCallback(
     (index: number) => {
@@ -940,6 +973,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
       play.diagram.phases.length,
       safeActivePhaseIndex,
       stopAnimationLoop,
+      setPlay,
     ]
   );
 
@@ -949,6 +983,8 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
       const template = getTemplateById(templateId);
       setPlay((prev) => ({
         ...prev,
+        name: template.name,
+        description: template.description,
         playType: template.playType,
         courtTemplate: template.courtTemplate,
         tagsInput: template.tags.join(', '),
@@ -967,21 +1003,27 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
       markChanged();
       showToast('Template loaded', `${template.name} has been applied to this play.`, 'info');
     },
-    [editingEnabled, markChanged, showToast, stopAnimationLoop]
+    [editingEnabled, markChanged, showToast, stopAnimationLoop, setPlay]
   );
 
   const handleObjectDrag = useCallback(
     (objectId: string, stageX: number, stageY: number) => {
       if (!activePhase || !editingEnabled) return;
+      const original = activePhase.objects.find((object) => object.id === objectId);
+      if (!original) return;
+      const isAtOriginalPosition = (point: { x: number; y: number }) =>
+        Math.hypot(point.x - original.position.x, point.y - original.position.y) < 0.001;
+
+      const position = {
+        x: stageToNormalized(stageX, stageSize),
+        y: stageToNormalized(stageY, stageSize),
+      };
 
       const updated = activePhase.objects.map((object) =>
         object.id === objectId
           ? {
               ...object,
-              position: {
-                x: stageToNormalized(stageX, stageSize),
-                y: stageToNormalized(stageY, stageSize),
-              },
+              position,
             }
           : object
       );
@@ -989,6 +1031,11 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
       updateActivePhase({
         ...activePhase,
         objects: updated,
+        actions: activePhase.actions.map((action) => ({
+          ...action,
+          from: action.fromObjectId === objectId && isAtOriginalPosition(action.from) ? { ...position } : action.from,
+          to: action.toObjectId === objectId && isAtOriginalPosition(action.to) ? { ...position } : action.to,
+        })),
       });
     },
     [activePhase, editingEnabled, stageSize, updateActivePhase]
@@ -998,17 +1045,37 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
     (actionId: string, key: 'from' | 'to', stageX: number, stageY: number) => {
       if (!activePhase || !editingEnabled) return;
 
-      const updated = activePhase.actions.map((action) =>
-        action.id === actionId
-          ? {
-              ...action,
-              [key]: {
-                x: stageToNormalized(stageX, stageSize),
-                y: stageToNormalized(stageY, stageSize),
-              },
+      const position = {
+        x: stageToNormalized(stageX, stageSize),
+        y: stageToNormalized(stageY, stageSize),
+      };
+      const snapDistance = (28 / stageSize) * NORMALIZED_SIZE;
+
+      const updated = activePhase.actions.map((action) => {
+        if (action.id !== actionId) return action;
+        const canAttach = key === 'from' || action.type === 'pass' || action.type === 'handoff';
+        const otherObjectId = key === 'from' ? action.toObjectId : action.fromObjectId;
+        let nearest: PlayObject | undefined;
+        let nearestDistance = snapDistance;
+        if (canAttach) {
+          for (const object of activePhase.objects) {
+            if (!isPlayerObjectType(object.type) || object.id === otherObjectId) continue;
+            const distance = Math.hypot(
+              object.position.x - position.x,
+              object.position.y - position.y
+            );
+            if (distance <= nearestDistance) {
+              nearest = object;
+              nearestDistance = distance;
             }
-          : action
-      );
+          }
+        }
+        return {
+          ...action,
+          [key]: nearest ? { ...nearest.position } : position,
+          [key === 'from' ? 'fromObjectId' : 'toObjectId']: nearest?.id,
+        };
+      });
 
       updateActivePhase({
         ...activePhase,
@@ -1036,10 +1103,14 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
     (updates: Partial<PlayAction>) => {
       if (!activePhase || !selectedActionId || !editingEnabled) return;
 
+      const target = activePhase.objects.find((object) => object.id === updates.toObjectId);
+
       updateActivePhase({
         ...activePhase,
         actions: activePhase.actions.map((action) =>
-          action.id === selectedActionId ? { ...action, ...updates } : action
+          action.id === selectedActionId
+            ? { ...action, ...updates, ...(target ? { to: { ...target.position } } : {}) }
+            : action
         ),
       });
     },
@@ -1050,10 +1121,14 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
     (actionId: string, updates: Partial<PlayAction>) => {
       if (!activePhase || !editingEnabled) return;
 
+      const target = activePhase.objects.find((object) => object.id === updates.toObjectId);
+
       updateActivePhase({
         ...activePhase,
         actions: activePhase.actions.map((action) =>
-          action.id === actionId ? { ...action, ...updates } : action
+          action.id === actionId
+            ? { ...action, ...updates, ...(target ? { to: { ...target.position } } : {}) }
+            : action
         ),
       });
     },
@@ -1171,6 +1246,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
   ]);
 
   const save = useCallback(async () => {
+    if (saveInFlightRef.current || isPlayLoading || loadError || !canEdit || isMobile) return;
     if (!play.name.trim()) {
       showToast('Play name required', 'Add a name before saving this play.', 'warning');
       return;
@@ -1182,6 +1258,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
       return;
     }
 
+    saveInFlightRef.current = true;
     setIsSaving(true);
 
     try {
@@ -1224,7 +1301,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
           return;
         }
 
-        setPlay((prev) => ({
+        recordSavedPlay((prev) => ({
           ...prev,
           version: nextVersion,
           thumbnailDataUrl,
@@ -1250,6 +1327,13 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
         return;
       }
 
+      const createdPlay = result.play;
+      recordSavedPlay((prev) => ({
+        ...prev,
+        id: createdPlay.id,
+        version: createdPlay.version,
+        thumbnailDataUrl,
+      }));
       setHasUnsavedChanges(false);
       showToast('Play created', 'Opening your new play.', 'success');
       router.replace(`/dashboard/plays/${result.play.id}`);
@@ -1261,10 +1345,15 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
         'error'
       );
     } finally {
+      saveInFlightRef.current = false;
       setIsSaving(false);
     }
   }, [
     play,
+    canEdit,
+    isMobile,
+    isPlayLoading,
+    loadError,
     updatePlay,
     createPlay,
     hasUnsavedChanges,
@@ -1273,6 +1362,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
     router,
     safeActivePhaseIndex,
     showToast,
+    recordSavedPlay,
   ]);
 
   const exportDiagram = useCallback(() => {
@@ -1308,10 +1398,14 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
 
   if (loadError) {
     return (
-      <div className="bg-white rounded-lg border border-red-200 p-6 text-red-700">
+      <div role="alert" className="bg-white rounded-lg border border-red-200 p-6 text-red-700">
         {loadError}
       </div>
     );
+  }
+
+  if (isPlayLoading) {
+    return <div role="status" className="p-8 text-center">Loading play…</div>;
   }
 
   if (!activePhase) {
@@ -1359,12 +1453,20 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                   : play.courtTemplate === 'full_court_vertical'
                   ? 'Full court vertical'
                   : 'Full court horizontal'}{' '}
-                · v{play.version} · {hasUnsavedChanges ? 'Unsaved changes' : 'Auto-saved state clean'}
+                · v{play.version} · {hasUnsavedChanges ? 'Unsaved changes' : play.id ? 'All changes saved' : 'Not saved yet'}
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button type="button" onClick={() => restoreEdit('undo')} disabled={!editingEnabled || !canUndo}
+              aria-label="Undo last edit" title="Undo (Ctrl/Cmd+Z)"
+              className="rounded-lg border px-3 py-2 text-sm disabled:opacity-40"
+              style={{ borderColor: themeChrome.borderColor, color: themeChrome.panelInk }}>Undo</button>
+            <button type="button" onClick={() => restoreEdit('redo')} disabled={!editingEnabled || !canRedo}
+              aria-label="Redo last edit" title="Redo (Ctrl/Cmd+Shift+Z)"
+              className="rounded-lg border px-3 py-2 text-sm disabled:opacity-40"
+              style={{ borderColor: themeChrome.borderColor, color: themeChrome.panelInk }}>Redo</button>
             <div
               className="flex items-center gap-1 rounded-[10px] p-[3px]"
               style={{ backgroundColor: themeChrome.chipBg }}
@@ -1412,8 +1514,11 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
         </div>
       </div>
 
+      <details className="rounded-[18px] border"
+        style={{ backgroundColor: themeChrome.panelBg, borderColor: themeChrome.borderColor, color: themeChrome.panelInk }}>
+        <summary className="cursor-pointer px-4 py-3 text-sm font-semibold">Play details — name, tags & description</summary>
       <div
-        className="grid grid-cols-1 gap-4 rounded-[22px] border p-4 lg:grid-cols-4"
+        className="grid grid-cols-1 gap-4 p-4 lg:grid-cols-4"
         style={{
           backgroundColor: themeChrome.panelBg,
           borderColor: themeChrome.borderColor,
@@ -1525,6 +1630,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
           />
         </div>
       </div>
+      </details>
 
       {readOnlyMessage && (
         <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-sm text-amber-800">
@@ -1545,7 +1651,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
             <span className="text-xs" style={{ color: themeChrome.subtleInk }}>{play.diagram.phases.length}</span>
           </div>
 
-          <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
+          <div className="space-y-2 max-h-[620px] overflow-y-auto pr-1">
             {play.diagram.phases.map((phase, index) => (
               <div
                 key={phase.id}
@@ -1563,13 +1669,21 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
               >
                 <button
                   onClick={() => jumpToPhase(index)}
+                  aria-label={`Open phase ${index + 1}: ${phase.name}`}
+                  aria-current={index === safeActivePhaseIndex ? 'step' : undefined}
                   className="w-full text-left"
                 >
+                  <div className="mb-2 aspect-[5/4] overflow-hidden rounded-lg">
+                    <PlayDiagramPreview diagram={play.diagram} courtTemplate={play.courtTemplate}
+                      theme={editorTheme} phaseIndex={index} alt={`Diagram for ${phase.name}`} />
+                  </div>
                   <div className="mb-1 text-xs" style={{ color: themeChrome.subtleInk }}>Phase {index + 1}</div>
                 </button>
                 {editingEnabled ? (
                   <input
                     value={phase.name}
+                    aria-label={`Phase ${index + 1} name`}
+                    title={phase.name}
                     onChange={(event) => updatePhaseName(index, event.target.value)}
                     className="w-full rounded-lg px-2 py-1 text-sm outline-none"
                     style={{
@@ -1581,7 +1695,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                 ) : (
                   <p className="text-sm font-medium" style={{ color: themeChrome.panelInk }}>{phase.name}</p>
                 )}
-                {editingEnabled && play.diagram.phases.length > 1 && (
+                {editingEnabled && index === safeActivePhaseIndex && play.diagram.phases.length > 1 && (
                   <button
                     onClick={() => removePhase(index)}
                     className="mt-2 text-xs text-red-600 hover:underline"
@@ -1605,7 +1719,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
               }}
               title="Carry forward objects, clear actions"
             >
-              Next
+              Next phase
             </button>
             <button
               onClick={() => duplicatePhase(false)}
@@ -1617,7 +1731,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                 color: themeChrome.panelInk,
               }}
             >
-              Clone
+              Clone phase
             </button>
             <button
               onClick={addEmptyPhase}
@@ -1661,7 +1775,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
         </aside>
 
         <div
-          className="rounded-[22px] border p-3"
+          className="min-w-0 rounded-[22px] border p-3"
           style={{
             background: themeChrome.centerBg,
             borderColor: themeChrome.borderColor,
@@ -1785,7 +1899,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
             </div>
           </div>
 
-          <div className="flex items-center justify-center">
+          <div ref={courtContainerRef} className="flex min-w-0 items-center justify-center">
             <div
               className="overflow-hidden rounded-[18px]"
               style={{ boxShadow: themeChrome.courtShadow }}
@@ -1864,6 +1978,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                             onClick={(event) => {
                               event.cancelBubble = true;
                               setSelectedActionId(action.id);
+                              setSelectedObjectId(null);
                               setSelectedActionType(action.type);
                             }}
                           />
@@ -1876,6 +1991,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                             onClick={(event) => {
                               event.cancelBubble = true;
                               setSelectedActionId(action.id);
+                              setSelectedObjectId(null);
                               setSelectedActionType(action.type);
                             }}
                           />
@@ -1894,6 +2010,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                           onClick={(event) => {
                             event.cancelBubble = true;
                             setSelectedActionId(action.id);
+                            setSelectedObjectId(null);
                             setSelectedActionType(action.type);
                           }}
                         />
@@ -1950,6 +2067,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                       onClick={(event) => {
                         event.cancelBubble = true;
                         setSelectedObjectId(object.id);
+                        setSelectedActionId(null);
                       }}
                     />
                   );
@@ -1970,6 +2088,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                       onClick={(event) => {
                         event.cancelBubble = true;
                         setSelectedObjectId(object.id);
+                        setSelectedActionId(null);
                       }}
                     />
                   );
@@ -1990,6 +2109,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                       onClick={(event) => {
                         event.cancelBubble = true;
                         setSelectedObjectId(object.id);
+                        setSelectedActionId(null);
                       }}
                     />
                   );
@@ -2010,6 +2130,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                       onClick={(event) => {
                         event.cancelBubble = true;
                         setSelectedObjectId(object.id);
+                        setSelectedActionId(null);
                       }}
                     />
                   );
@@ -2078,6 +2199,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                       onClick={(event) => {
                         event.cancelBubble = true;
                         setSelectedObjectId(object.id);
+                        setSelectedActionId(null);
                       }}
                     />
                     {(isOffense || isDefense) && (
@@ -2132,6 +2254,17 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
             </div>
           </div>
 
+          <div className="mt-3 space-y-1 rounded-xl border p-3"
+            style={{ borderColor: themeChrome.fieldBorder, color: themeChrome.panelInk }}>
+            <label htmlFor="phase-coaching-notes" className="text-sm font-semibold">{activePhase.name} — coaching notes</label>
+            <textarea id="phase-coaching-notes" aria-label="Phase coaching notes" value={activePhase.notes || ''}
+              disabled={!editingEnabled} rows={3}
+              onChange={(event) => updateActivePhase({ ...activePhase, notes: event.target.value })}
+              placeholder="Describe the pass, screen, timing and defensive read for this phase."
+              className="w-full rounded-lg border p-2 text-sm disabled:opacity-80"
+              style={{ backgroundColor: themeChrome.fieldBg, borderColor: themeChrome.fieldBorder, color: themeChrome.panelInk }} />
+          </div>
+
           {!isMobile && (
             <div
               className="mt-3 space-y-3 rounded-[18px] border p-3"
@@ -2140,47 +2273,6 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                 borderColor: themeChrome.borderColor,
               }}
             >
-              <div className="flex flex-wrap items-center gap-2 overflow-x-auto">
-                {play.diagram.phases.map((phase, index) => (
-                  <button
-                    key={`phase-chip-${phase.id}`}
-                    type="button"
-                    onClick={() => jumpToPhase(index)}
-                    className="min-w-[120px] rounded-xl border px-3 py-2 text-left transition-colors"
-                    style={{
-                      borderColor:
-                        index === safeActivePhaseIndex
-                          ? '#14b8a6'
-                          : themeChrome.fieldBorder,
-                      backgroundColor:
-                        index === safeActivePhaseIndex
-                          ? themeChrome.isDark
-                            ? 'rgba(20,184,166,0.18)'
-                            : 'rgba(20,184,166,0.08)'
-                          : themeChrome.fieldBg,
-                      color: themeChrome.panelInk,
-                    }}
-                  >
-                    <div className="text-[10px] font-semibold uppercase tracking-[0.16em]" style={{ color: themeChrome.subtleInk }}>
-                      Phase {index + 1}
-                    </div>
-                    <div className="mt-1 text-sm font-semibold">{phase.name}</div>
-                  </button>
-                ))}
-                {editingEnabled && (
-                  <button
-                    type="button"
-                    onClick={addEmptyPhase}
-                    className="rounded-xl border border-dashed px-3 py-2 text-sm font-semibold"
-                    style={{
-                      borderColor: themeChrome.fieldBorder,
-                      color: themeChrome.subtleInk,
-                    }}
-                  >
-                    + Phase
-                  </button>
-                )}
-              </div>
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold" style={{ color: themeChrome.panelInk }}>
                   Animation Timeline (Phase {safeActivePhaseIndex + 1})
@@ -2228,6 +2320,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                             type="button"
                             onClick={() => {
                               setSelectedActionId(action.id);
+                              setSelectedObjectId(null);
                               setSelectedActionType(action.type);
                             }}
                             className="text-left text-xs text-gray-700 hover:text-gray-900"
@@ -2352,6 +2445,15 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
         <aside className="bg-white rounded-lg border border-gray-200 p-3 space-y-4">
           <section className="space-y-2">
             <h2 className="text-sm font-semibold text-gray-900">Add Actions</h2>
+            <label className="block space-y-1 text-xs text-gray-600">
+              <span>Action starts from</span>
+              <select aria-label="Action starts from" value={actionSource?.id || ''} disabled={!editingEnabled}
+                onChange={(event) => { setSelectedObjectId(event.target.value); setSelectedActionId(null); }}
+                className="w-full rounded-lg border border-gray-300 bg-white px-2 py-2 text-sm">
+                {!activePhase.objects.length && <option value="">Add a player first</option>}
+                {activePhase.objects.map((object) => <option key={object.id} value={object.id}>{formatObjectLabel(object)}</option>)}
+              </select>
+            </label>
             <div className="grid grid-cols-2 gap-2">
               {(['dribble', 'pass', 'cut', 'screen', 'shot', 'handoff'] as ActionType[]).map((actionType) => (
                 <button

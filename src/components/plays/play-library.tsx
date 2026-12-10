@@ -210,9 +210,15 @@ export function PlayLibrary() {
             <p className="text-sm text-gray-600">Create and manage basketball sets and actions.</p>
           </div>
           {canEdit ? (
+            <div className="flex flex-wrap gap-2">
+            <Link href="/dashboard/plays/new?template=horns_spain"
+              className="rounded-md border border-primary px-4 py-2 font-medium text-primary hover:bg-primary/5">
+              Try 5-on-5 example
+            </Link>
             <Link href="/dashboard/plays/new" className="px-4 py-2 bg-primary text-white rounded-md hover:bg-primary-light">
               New Play
             </Link>
+            </div>
           ) : (
             <span className="text-sm text-gray-500">Coach/Admin role required to create plays</span>
           )}

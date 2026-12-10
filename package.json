@@ -20,7 +20,8 @@
     "cap:add:ios": "npx cap add ios",
     "cap:add:android": "npx cap add android",
     "agents:spawn": "bash scripts/agent-spawn.sh",
-    "agents:check": "bash scripts/agent-check.sh"
+    "agents:check": "bash scripts/agent-check.sh",
+    "test:plays": "node --test tests/play-editor.test.cjs"
   },
   "dependencies": {
     "@capacitor/android": "7.6.9",
@@ -69,6 +70,7 @@
     "eslint": "^8",
     "eslint-config-next": "15.5.28",
     "postcss": "8.5.31",
+    "react-test-renderer": "19.2.6",
     "tailwindcss": "^3.3.0",
     "typescript": "^5"
   },
