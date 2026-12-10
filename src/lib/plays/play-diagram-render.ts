@@ -60,34 +60,22 @@ function getId(idPrefix: string, suffix: string): string {
   return `${sanitizeIdPrefix(idPrefix)}-${suffix}`;
 }
 
+export function getPlayerTokenLabel(object: PlayObject): string {
+  const label = object.label || '';
+  return object.type === 'defense_player' ? `x${label.trim().replace(/^x/i, '')}` : label;
+}
+
 export function getPlayerTokenAppearance(
   theme: PlayEditorTheme,
   type: PlayObjectType
 ): PlayerTokenAppearance {
   if (type === 'defense_player') {
-    if (theme === 'hardwood') {
-      return {
-        fill: '#0f1f33',
-        stroke: '#0f1f33',
-        strokeWidth: 2,
-        labelColor: '#fff8ed',
-      };
-    }
-
-    if (theme === 'tactical') {
-      return {
-        fill: '#f97316',
-        stroke: '#f97316',
-        strokeWidth: 2,
-        labelColor: '#ffffff',
-      };
-    }
-
     return {
-      fill: '#1e3a5f',
-      stroke: '#1e3a5f',
+      fill: '#dc2626',
+      stroke: '#991b1b',
       strokeWidth: 2,
       labelColor: '#ffffff',
+      innerStroke: 'rgba(255,255,255,0.18)',
     };
   }
 
@@ -366,10 +354,7 @@ function renderPlayerTokenMarkup(
 ): string {
   const appearance = getPlayerTokenAppearance(theme, object.type);
   const radius = object.size || (object.type === 'ball' ? 10 : 22);
-  const label =
-    object.type === 'defense_player' && object.label
-      ? object.label.replace(/^X/i, '') || 'X'
-      : object.label || '';
+  const label = getPlayerTokenLabel(object);
 
   if (object.type === 'ball') {
     const lineAccent = appearance.lineAccent || 'rgba(124,45,18,0.75)';
