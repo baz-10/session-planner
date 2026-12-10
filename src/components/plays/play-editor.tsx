@@ -61,6 +61,7 @@ import {
 import {
   Arrow,
   Circle,
+  Group,
   Image as KonvaImage,
   Layer,
   Line,
@@ -98,6 +99,7 @@ interface PlaybackState {
   isPlaying: boolean;
   phaseIndex: number;
   elapsedMs: number;
+  finished?: boolean;
 }
 
 function uid(prefix: string): string {
@@ -318,10 +320,13 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
   const currentBallOwnerObjectId = playbackFrame
     ? playbackFrame.ballOwnerObjectId
     : compiledPlayback.phaseStartOwners[displayPhaseIndex] || null;
-  const ballPosition = isWatching && playbackFrame
+  const ballPosition = isWatching && isPlaybackPreviewing && playbackFrame
     ? playbackFrame.ballPosition
     : currentBallOwnerObjectId ? displayPositions[currentBallOwnerObjectId] : null;
-  const ballInFlight = isWatching && playbackFrame?.ballInFlight;
+  const ballInFlight = isWatching && isPlaybackPreviewing && playbackFrame?.ballInFlight;
+  const ballOffset = ballInFlight ? 0 : 17;
+  const ballX = ballPosition ? normalizedToStage(ballPosition.x, stageSize) + ballOffset : 0;
+  const ballY = ballPosition ? normalizedToStage(ballPosition.y, stageSize) + ballOffset : 0;
   const phaseWarnings = useMemo(
     () => (activePhase ? getPhaseActionWarnings(activePhase) : []),
     [activePhase]
@@ -516,18 +521,20 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
   }, [editingEnabled, canUndo, canRedo, undo, redo, markChanged]);
 
   const jumpToPhase = useCallback(
-    (nextPhaseIndex: number) => {
+    (nextPhaseIndex: number, keepPlaying = false) => {
       const clampedIndex = Math.max(
         0,
         Math.min(nextPhaseIndex, Math.max(0, play.diagram.phases.length - 1))
       );
+      const isPlaying = keepPlaying && clampedIndex < play.diagram.phases.length - 1;
       setActivePhaseIndex(clampedIndex);
       setPlaybackState({
-        isPlaying: false,
+        isPlaying,
         phaseIndex: clampedIndex,
         elapsedMs: 0,
       });
-      stopAnimationLoop();
+      if (isPlaying) lastFrameTsRef.current = null;
+      else stopAnimationLoop();
     },
     [play.diagram.phases.length, stopAnimationLoop]
   );
@@ -570,6 +577,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
       return {
         ...prev,
         isPlaying: !prev.isPlaying,
+          finished: false,
       };
     });
     lastFrameTsRef.current = null;
@@ -628,6 +636,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
             isPlaying: false,
             phaseIndex: play.diagram.phases.length - 1,
             elapsedMs: 0,
+            finished: true,
           };
         }
 
@@ -1209,6 +1218,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
         nextValue = value;
       }
 
+      if (activePhase.ballOwnerObjectId === nextValue) return;
       updateActivePhase({
         ...activePhase,
         ballOwnerObjectId: nextValue,
@@ -1225,36 +1235,27 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
     startPlayback(0);
   }, [play.diagram.phases.length, showToast, startPlayback]);
 
-  const handleRestartPlayback = useCallback(() => {
-    if (playbackState.phaseIndex >= play.diagram.phases.length) {
-      jumpToPhase(0);
-      return;
+  const dropBallOnPlayer = useCallback((x: number, y: number) => {
+    if (!activePhase || !editingEnabled) return;
+    let receiver: PlayObject | undefined;
+    let nearest = Infinity;
+    for (const player of activePhase.objects) {
+      if (!isPlayerObjectType(player.type)) continue;
+      const distance = Math.hypot(
+        x - normalizedToStage(player.position.x, stageSize),
+        y - normalizedToStage(player.position.y, stageSize)
+      );
+      if (distance <= (player.size || 20) + 12 && distance < nearest) {
+        receiver = player;
+        nearest = distance;
+      }
     }
-    setPlaybackState((prev) => ({
-      ...prev,
-      elapsedMs: 0,
-      isPlaying: false,
-    }));
-    lastFrameTsRef.current = null;
-  }, [jumpToPhase, play.diagram.phases.length, playbackState.phaseIndex]);
-
-  const handlePreviousPhase = useCallback(() => {
-    jumpToPhase((isPlaybackPreviewing ? playbackState.phaseIndex : safeActivePhaseIndex) - 1);
-  }, [
-    jumpToPhase,
-    isPlaybackPreviewing,
-    playbackState.phaseIndex,
-    safeActivePhaseIndex,
-  ]);
-
-  const handleNextPhase = useCallback(() => {
-    jumpToPhase((isPlaybackPreviewing ? playbackState.phaseIndex : safeActivePhaseIndex) + 1);
-  }, [
-    jumpToPhase,
-    isPlaybackPreviewing,
-    playbackState.phaseIndex,
-    safeActivePhaseIndex,
-  ]);
+    if (receiver && receiver.id !== currentBallOwnerObjectId) {
+      setPhaseBallOwner(receiver.id);
+      setSelectedActionId(null);
+      setSelectedObjectId(receiver.id);
+    }
+  }, [activePhase, currentBallOwnerObjectId, editingEnabled, setPhaseBallOwner, stageSize]);
 
   const save = useCallback(async () => {
     if (saveInFlightRef.current || isPlayLoading || loadError || !canEdit || isMobile) return;
@@ -1515,7 +1516,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
               Export image
             </button>
             <button type="button"
-              onClick={isWatching && (playbackState.isPlaying || playbackState.elapsedMs > 0) ? togglePlayback : handlePlayFullAnimation}
+              onClick={isWatching ? togglePlayback : handlePlayFullAnimation}
               disabled={!canAnimate || isSaving}
               className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-40">
               {playbackState.isPlaying ? 'Pause animation' : isWatching && playbackState.elapsedMs > 0 ? 'Resume animation' : 'Play animation'}
@@ -1542,13 +1543,13 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
             {canEdit && !isMobile ? 'Edit play' : 'Diagram'}
           </button>
           <button type="button" aria-pressed={isWatching} disabled={!canAnimate || isSaving}
-            onClick={handlePlayFullAnimation}
+            onClick={() => { if (!isWatching) { jumpToPhase(0); setEditorMode('watch'); } }}
             className={`rounded-lg px-4 py-2 text-sm font-semibold ${isWatching ? 'bg-teal-700 text-white' : ''}`}>
             Watch play
           </button>
         </div>
         <span role="status" aria-live="polite" className="text-sm">
-          {isWatching ? `${isLastPhase && !playbackState.isPlaying ? 'Finished' : playbackState.isPlaying ? 'Playing' : 'Paused'} · Phase ${displayPhaseIndex + 1} of ${play.diagram.phases.length}`
+          {isWatching ? `${playbackState.finished ? 'Finished' : playbackState.isPlaying ? 'Playing' : 'Paused'} · Phase ${displayPhaseIndex + 1} of ${play.diagram.phases.length}`
             : 'Select a player, add an action, then use Next phase to continue.'}
         </span>
       </div>
@@ -1711,7 +1712,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                 }}
               >
                 <button
-                  onClick={() => jumpToPhase(index)}
+                  onClick={() => jumpToPhase(index, playbackState.isPlaying)}
                   aria-label={`Open phase ${index + 1}: ${phase.name}`}
                   aria-current={index === safeActivePhaseIndex ? 'step' : undefined}
                   className="w-full text-left"
@@ -1829,7 +1830,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
             <div className="text-xs" style={{ color: themeChrome.subtleInk }}>
               {editingEnabled
-                ? 'Drag the green pass handle onto a player to change the receiver. Click an arrow for more handles.'
+                ? 'Drag the ball to give a player possession. Drag the green pass handle to change the receiver.'
                 : isPlaybackPreviewing
                 ? 'Playback preview mode'
                 : 'Read-only preview mode'}
@@ -1866,8 +1867,9 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
 
           <div className="flex flex-wrap items-center gap-2 mb-3">
             <button
-              onClick={handleRestartPlayback}
-              disabled={!canAnimate}
+              onClick={() => jumpToPhase(0, playbackState.isPlaying)}
+              disabled={!canAnimate || (isFirstPhase && !isPlaybackPreviewing)}
+              title="Return to the start of phase 1"
               className="rounded-lg px-2.5 py-1.5 text-xs disabled:opacity-50"
               style={{
                 border: `1px solid ${themeChrome.fieldBorder}`,
@@ -1878,8 +1880,9 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
               Restart
             </button>
             <button
-              onClick={handlePreviousPhase}
+              onClick={() => jumpToPhase(navigationPhaseIndex - 1, playbackState.isPlaying)}
               disabled={isFirstPhase}
+              title="Go to the start of the previous phase"
               className="rounded-lg px-2 py-1.5 text-xs disabled:opacity-50"
               style={{
                 border: `1px solid ${themeChrome.fieldBorder}`,
@@ -1890,8 +1893,9 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
               Prev
             </button>
             <button
-              onClick={handleNextPhase}
+              onClick={() => jumpToPhase(navigationPhaseIndex + 1, playbackState.isPlaying)}
               disabled={isLastPhase}
+              title="Go to the start of the next phase"
               className="rounded-lg px-2 py-1.5 text-xs disabled:opacity-50"
               style={{
                 border: `1px solid ${themeChrome.fieldBorder}`,
@@ -2260,17 +2264,21 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                 );
               })}
               {ballPosition && (isWatching || !displayPhase.objects.some(object => object.type === 'ball')) && (
-                <>
-                  <Circle x={normalizedToStage(ballPosition.x, stageSize) + (ballInFlight ? 0 : 17)}
-                    y={normalizedToStage(ballPosition.y, stageSize) + (ballInFlight ? 0 : 17)}
-                    name="playback-ball" radius={9} fill="#f97316" stroke="#7c2d12" strokeWidth={1.5} listening={false} />
-                  <Line points={[
-                    normalizedToStage(ballPosition.x, stageSize) + (ballInFlight ? 0 : 17) - 7,
-                    normalizedToStage(ballPosition.y, stageSize) + (ballInFlight ? 0 : 17),
-                    normalizedToStage(ballPosition.x, stageSize) + (ballInFlight ? 0 : 17) + 7,
-                    normalizedToStage(ballPosition.y, stageSize) + (ballInFlight ? 0 : 17),
-                  ]} stroke="#7c2d12" strokeWidth={1} listening={false} />
-                </>
+                <Group name="possession-ball" x={ballX} y={ballY}
+                  draggable={editingEnabled} listening={editingEnabled}
+                  onMouseDown={event => { event.cancelBubble = true; }}
+                  onTouchStart={event => { event.cancelBubble = true; }}
+                  onDragEnd={event => {
+                    const { x, y } = event.target.position();
+                    event.target.position({ x: ballX, y: ballY });
+                    dropBallOnPlayer(x, y);
+                  }}
+                  onMouseEnter={event => { const container = event.target.getStage()?.container(); if (container) container.style.cursor = 'grab'; }}
+                  onMouseLeave={event => { const container = event.target.getStage()?.container(); if (container) container.style.cursor = ''; }}
+                >
+                  <Circle name="playback-ball" radius={9} fill="#f97316" stroke="#7c2d12" strokeWidth={1.5} />
+                  <Line points={[-7, 0, 7, 0]} stroke="#7c2d12" strokeWidth={1} listening={false} />
+                </Group>
               )}
               </Layer>
               {editingEnabled && <Layer name="action-handles">
@@ -2627,6 +2635,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
             <div className="space-y-1 rounded border border-gray-200 bg-gray-50 p-2">
               <div className="text-[11px] uppercase tracking-wide text-gray-500">Phase Ball Owner</div>
               <select
+                aria-label="Phase ball owner"
                 value={
                   activePhase.ballOwnerObjectId === undefined
                     ? '__carry__'
@@ -2653,6 +2662,14 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
             {selectedObject && editingEnabled && (
               <div className="space-y-2 rounded border border-gray-200 bg-gray-50 p-2">
                 <div className="text-[11px] uppercase tracking-wide text-gray-500">Object Settings</div>
+                {isPlayerObjectType(selectedObject.type) && (
+                  <button type="button"
+                    onClick={() => setPhaseBallOwner(currentBallOwnerObjectId === selectedObject.id ? '__none__' : selectedObject.id)}
+                    className="rounded border border-gray-300 bg-white px-2 py-1 text-xs font-semibold"
+                  >
+                    {currentBallOwnerObjectId === selectedObject.id ? 'Remove ball' : 'Give ball'}
+                  </button>
+                )}
                 <input
                   value={selectedObject.label || ''}
                   onChange={(event) => updateSelectedObject({ label: event.target.value || undefined })}
