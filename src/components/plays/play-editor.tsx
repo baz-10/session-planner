@@ -43,6 +43,7 @@ import type {
   PlayObjectType,
   PlayPhase,
   PlayType,
+  Point2D,
 } from '@/lib/plays/diagram-types';
 import {
   buildScreenTCapPoints,
@@ -230,6 +231,9 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
   const [activePhaseIndex, setActivePhaseIndex] = useState(0);
   const [selectedObjectId, setSelectedObjectId] = useState<string | null>(null);
   const [selectedActionId, setSelectedActionId] = useState<string | null>(null);
+  const [actionDragPreview, setActionDragPreview] = useState<{
+    actionId: string; key: 'from' | 'to'; position: Point2D;
+  } | null>(null);
   const [selectedActionType, setSelectedActionType] = useState<ActionType>('cut');
   const [isMobile, setIsMobile] = useState(false);
   const [availableCourtSize, setAvailableCourtSize] = useState(DESKTOP_STAGE_SIZE);
@@ -1825,7 +1829,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
             <div className="text-xs" style={{ color: themeChrome.subtleInk }}>
               {editingEnabled
-                ? 'Click to select. Drag objects/actions to reposition.'
+                ? 'Drag the green pass handle onto a player to change the receiver. Click an arrow for more handles.'
                 : isPlaybackPreviewing
                 ? 'Playback preview mode'
                 : 'Read-only preview mode'}
@@ -1852,6 +1856,12 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                 </span>
               )}
             </div>
+          </div>
+
+          <div className="mb-3 flex flex-wrap items-center gap-x-5 gap-y-1 text-xs" style={{ color: themeChrome.panelInk }}>
+            <span className="inline-flex items-center gap-2"><span aria-hidden="true" className="w-8 border-t-[3px] border-dashed border-[#5eead4]" />Pass — dashed green</span>
+            <span className="inline-flex items-center gap-2"><span aria-hidden="true" className="w-8 border-t-[3px] border-[#fbbf24]" />Cut — yellow, without the ball</span>
+            <span className="inline-flex items-center gap-2"><span aria-hidden="true" className="text-lg leading-none text-[#5eead4]">∿</span>Dribble — wavy green</span>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 mb-3">
@@ -1968,10 +1978,13 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
 
               <Layer>
                 {displayPhase.actions.map((action) => {
-                  const fromX = normalizedToStage(action.from.x, stageSize);
-                  const fromY = normalizedToStage(action.from.y, stageSize);
-                  const toX = normalizedToStage(action.to.x, stageSize);
-                  const toY = normalizedToStage(action.to.y, stageSize);
+                  const preview = editingEnabled && actionDragPreview?.actionId === action.id ? actionDragPreview : null;
+                  const from = preview?.key === 'from' ? preview.position : action.from;
+                  const to = preview?.key === 'to' ? preview.position : action.to;
+                  const fromX = normalizedToStage(from.x, stageSize);
+                  const fromY = normalizedToStage(from.y, stageSize);
+                  const toX = normalizedToStage(to.x, stageSize);
+                  const toY = normalizedToStage(to.y, stageSize);
                   const selected = selectedActionId === action.id;
                   const style = getActionVisualStyle(action.type, selected);
                   const fromPoint = { x: fromX, y: fromY };
@@ -1988,6 +2001,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                         <>
                           <Line
                             points={pathPoints}
+                            hitStrokeWidth={18}
                             stroke={style.stroke}
                             strokeWidth={style.strokeWidth}
                             lineCap="round"
@@ -2001,6 +2015,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                           />
                           <Line
                             points={screenCapPoints}
+                            hitStrokeWidth={18}
                             stroke={style.stroke}
                             strokeWidth={style.strokeWidth}
                             lineCap="round"
@@ -2015,7 +2030,9 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                         </>
                       ) : (
                         <Arrow
+                          name={`action-${action.id}`}
                           points={pathPoints}
+                          hitStrokeWidth={18}
                           stroke={style.stroke}
                           fill={style.fill}
                           strokeWidth={style.strokeWidth}
@@ -2031,30 +2048,6 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                             setSelectedActionType(action.type);
                           }}
                         />
-                      )}
-                      {editingEnabled && (
-                        <>
-                          <Circle
-                            x={fromX}
-                            y={fromY}
-                            radius={selected ? 6 : 5}
-                            fill={selected ? '#2563eb' : '#111827'}
-                            draggable
-                            onDragEnd={(event) =>
-                              handleActionDrag(action.id, 'from', event.target.x(), event.target.y())
-                            }
-                          />
-                          <Circle
-                            x={toX}
-                            y={toY}
-                            radius={selected ? 6 : 5}
-                            fill={selected ? '#2563eb' : '#111827'}
-                            draggable
-                            onDragEnd={(event) =>
-                              handleActionDrag(action.id, 'to', event.target.x(), event.target.y())
-                            }
-                          />
-                        </>
                       )}
                     </Fragment>
                   );
@@ -2280,6 +2273,43 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                 </>
               )}
               </Layer>
+              {editingEnabled && <Layer name="action-handles">
+                {activePhase.actions.flatMap((action) => (['from', 'to'] as const).map((key) => {
+                  const selected = selectedActionId === action.id;
+                  if (!selected && !(action.type === 'pass' && key === 'to')) return null;
+                  const dragging = actionDragPreview?.actionId === action.id && actionDragPreview.key === key;
+                  const point = dragging ? actionDragPreview.position : action[key];
+                  const other = action[key === 'from' ? 'to' : 'from'];
+                  const attachedId = key === 'from' ? action.fromObjectId : action.toObjectId;
+                  const attached = activePhase.objects.find(object => object.id === attachedId);
+                  let x = normalizedToStage(point.x, stageSize);
+                  let y = normalizedToStage(point.y, stageSize);
+                  if (attached && !dragging) {
+                    // Keep the grip outside the player so either can be dragged directly.
+                    const dx = normalizedToStage(other.x - point.x, stageSize);
+                    const dy = normalizedToStage(other.y - point.y, stageSize);
+                    const distance = Math.hypot(dx, dy);
+                    const offset = Math.min((attached.size || 20) + 12, distance / 3);
+                    if (distance > 0) { x += dx / distance * offset; y += dy / distance * offset; }
+                  }
+                  const style = getActionVisualStyle(action.type, selected);
+                  return <Circle key={`${action.id}-${key}`} name={`action-handle-${action.id}-${key}`}
+                    x={x} y={y} radius={8} hitStrokeWidth={18}
+                    fill={key === 'to' ? style.fill : '#ffffff'} stroke={key === 'to' ? '#ffffff' : style.stroke} strokeWidth={2}
+                    shadowColor="rgba(15,23,42,0.3)" shadowBlur={4} draggable
+                    onMouseDown={event => { event.cancelBubble = true; }}
+                    onTouchStart={event => { event.cancelBubble = true; }}
+                    onClick={event => { event.cancelBubble = true; setSelectedActionId(action.id); setSelectedObjectId(null); setSelectedActionType(action.type); }}
+                    onDragStart={event => { event.cancelBubble = true; setSelectedActionId(action.id); setSelectedObjectId(null); setSelectedActionType(action.type); }}
+                    onDragMove={event => setActionDragPreview({ actionId: action.id, key, position: {
+                      x: stageToNormalized(event.target.x(), stageSize), y: stageToNormalized(event.target.y(), stageSize),
+                    } })}
+                    onDragEnd={event => { handleActionDrag(action.id, key, event.target.x(), event.target.y()); setActionDragPreview(null); }}
+                    onMouseEnter={event => { const container = event.target.getStage()?.container(); if (container) container.style.cursor = 'grab'; }}
+                    onMouseLeave={event => { const container = event.target.getStage()?.container(); if (container) container.style.cursor = ''; }}
+                  />;
+                }))}
+              </Layer>}
             </Stage>
             </div>
           </div>

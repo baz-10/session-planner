@@ -249,7 +249,7 @@ test('dragging a pass endpoint changes its receiver and detaches it in empty spa
   );
   phase.actions = [{ id: 'pass', type: 'pass', fromObjectId: 'one', toObjectId: 'two', from: { x: 400, y: 650 }, to: { x: 700, y: 300 } }];
   const root = await env.render();
-  const handle = () => root.root.findAllByType('Circle').find(node => node.props.draggable && node.props.radius === 5 && node.props.x !== 288);
+  const handle = () => root.root.findAllByType('Circle').find(node => node.props.name === 'action-handle-pass-to');
   await act(async () => handle().props.onDragEnd({ target: { x: () => 145, y: () => 145 } }));
   await act(async () => button(root, 'Save play').props.onClick());
   const attached = env.backend.writes[0].updates.diagram.phases[0].actions[0];
@@ -260,6 +260,36 @@ test('dragging a pass endpoint changes its receiver and detaches it in empty spa
   const detached = env.backend.writes[1].updates.diagram.phases[0].actions[0];
   assert.equal(detached.toObjectId, undefined);
   assert.equal(detached.to.x, (600 / 720) * 1000);
+});
+
+test('a pass receiver grip is above players and previews a drag before one undoable save', async () => {
+  const env = setup();
+  const phase = env.backend.row.diagram.phases[0];
+  phase.objects.push(
+    { id: 'four', type: 'offense_player', label: '4', position: { x: 700, y: 300 } },
+    { id: 'three', type: 'offense_player', label: '3', position: { x: 200, y: 200 } },
+  );
+  phase.actions = [{ id: 'pass', type: 'pass', fromObjectId: 'one', toObjectId: 'four', from: { x: 400, y: 650 }, to: { x: 700, y: 300 } }];
+  const root = await env.render();
+  const layers = root.root.findAllByType('Layer');
+  const handle = () => root.root.findAllByType('Circle').find(node => node.props.name === 'action-handle-pass-to');
+  assert.equal(layers.at(-1).props.name, 'action-handles');
+  assert.ok(layers.at(-1).findAllByType('Circle').includes(handle()));
+  assert.ok(Math.hypot(handle().props.x - 504, handle().props.y - 216) > 20);
+  assert.ok(handle().props.hitStrokeWidth >= 18);
+  const event = { target: { x: () => 144, y: () => 144 } };
+  await act(async () => handle().props.onDragStart({ cancelBubble: false }));
+  await act(async () => handle().props.onDragMove(event));
+  const arrow = root.root.findAllByType('Arrow').find(node => node.props.name === 'action-pass');
+  assert.deepEqual(arrow.props.points, [288, 468, 144, 144]);
+  assert.equal(env.backend.writes.length, 0);
+  await act(async () => handle().props.onDragEnd(event));
+  await act(async () => button(root, 'Save play').props.onClick());
+  assert.equal(env.backend.writes[0].updates.diagram.phases[0].actions[0].toObjectId, 'three');
+  assert.deepEqual(env.backend.writes[0].updates.diagram.phases[0].objects, phase.objects);
+  await act(async () => button(root, 'Undo').props.onClick());
+  await act(async () => button(root, 'Save play').props.onClick());
+  assert.equal(env.backend.writes[1].updates.diagram.phases[0].actions[0].toObjectId, 'four');
 });
 
 test('a created play keeps its identity while navigation is pending', async () => {
