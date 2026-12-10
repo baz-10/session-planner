@@ -391,19 +391,61 @@ test('adding the next phase selects it and remains editable', async () => {
   assert.equal(notes.props.disabled, false);
 });
 
-test('Watch play runs without editing tools and Edit play restores the current diagram', async () => {
+test('Watch play opens paused and phase navigation seeks without changing the play', async () => {
   const env = setup();
   const root = await env.render({ initialTemplateId: 'horns_spain' });
   await act(async () => button(root, 'Watch play').props.onClick());
   assert.equal(button(root, 'Pass'), undefined);
-  assert.ok(button(root, 'Pause animation'));
   const notes = () => root.root.findAllByType('textarea').find(node => node.props['aria-label'] === 'Phase coaching notes');
   assert.equal(notes().props.disabled, true);
-  await act(async () => button(root, 'Pause animation').props.onClick());
+  const status = () => text(root.root.findByProps({ role: 'status' }));
+  assert.equal(status(), 'Paused · Phase 1 of 6');
+  await act(async () => button(root, 'Next').props.onClick());
+  assert.equal(status(), 'Paused · Phase 2 of 6');
+  await act(async () => button(root, 'Play animation').props.onClick());
+  assert.equal(status(), 'Playing · Phase 2 of 6');
+  await act(async () => button(root, 'Next').props.onClick());
+  assert.equal(status(), 'Paused · Phase 3 of 6');
+  await act(async () => button(root, 'Prev').props.onClick());
+  assert.equal(status(), 'Paused · Phase 2 of 6');
+  await act(async () => button(root, 'Restart').props.onClick());
+  assert.equal(status(), 'Paused · Phase 1 of 6');
+  assert.equal(button(root, 'Prev').props.disabled, true);
+  await act(async () => button(root, 'Next').props.onClick());
   await act(async () => button(root, 'Edit play').props.onClick());
   assert.equal(notes().props.disabled, false);
+  assert.match(notes().props.value, /^4 returns the ball/);
   assert.ok(button(root, 'Pass'));
   assert.equal(env.backend.writes.length, 0);
+});
+
+test('dragging the possession ball sets the phase owner without moving players or changing passes', async () => {
+  const env = setup();
+  const phase = env.backend.row.diagram.phases[0];
+  phase.objects.push({ id: 'three', type: 'offense_player', label: '3', position: { x: 700, y: 300 } });
+  phase.actions = [{ id: 'pass', type: 'pass', fromObjectId: 'one', toObjectId: 'three',
+    from: { x: 400, y: 650 }, to: { x: 700, y: 300 } }];
+  const root = await env.render();
+  const ball = () => root.root.findByProps({ name: 'possession-ball' });
+  const drop = async (x, y) => {
+    let position = { x, y };
+    await act(async () => ball().props.onDragEnd({ target: {
+      position: next => next ? (position = next) : position,
+    } }));
+  };
+  await drop(600, 600);
+  assert.equal(button(root, 'Undo').props.disabled, true);
+  await drop(504, 216);
+  assert.equal(root.root.findByProps({ 'aria-label': 'Phase ball owner' }).props.value, 'three');
+  await act(async () => button(root, 'Save play').props.onClick());
+  const saved = env.backend.writes[0].updates.diagram.phases[0];
+  assert.equal(saved.ballOwnerObjectId, 'three');
+  assert.deepEqual(saved.objects, phase.objects);
+  assert.deepEqual(saved.actions, phase.actions.map(action => ({ ...action, animation: undefined })));
+  await act(async () => button(root, 'Remove ball').props.onClick());
+  assert.equal(root.root.findAllByProps({ name: 'possession-ball' }).length, 0);
+  await act(async () => button(root, 'Give ball').props.onClick());
+  assert.equal(ball().props.draggable, true);
 });
 
 test('the ball travels between passer and receiver at the scheduled speed', () => {
