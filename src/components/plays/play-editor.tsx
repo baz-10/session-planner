@@ -222,6 +222,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
   const { theme: editorTheme, setTheme: setEditorTheme } = usePlayEditorTheme();
 
   const [isSaving, setIsSaving] = useState(false);
+  const [editorMode, setEditorMode] = useState<'edit' | 'watch'>('edit');
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadedPlayKey, setLoadedPlayKey] = useState<string | null>(null);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
@@ -256,15 +257,14 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
   const playKey = playId && currentTeam ? `${currentTeam.id}:${playId}` : null;
   const isPlayLoading = !!playId && (!playKey || loadedPlayKey !== playKey);
   const canEdit = membership?.role === 'coach' || membership?.role === 'admin';
+  const isWatching = editorMode === 'watch';
   const isPlaybackPreviewing =
     playbackState.isPlaying || playbackState.elapsedMs > 0;
-  const editingEnabled = canEdit && !isMobile && !isPlaybackPreviewing && !isPlayLoading && !isSaving;
+  const editingEnabled = canEdit && !isMobile && !isWatching && !isPlaybackPreviewing && !isPlayLoading && !isSaving;
   const readOnlyMessage = !canEdit
     ? 'You can view this play, but only coaches/admins can edit plays.'
     : isMobile
     ? 'Mobile view is read-only in V1. Open on desktop to edit this play.'
-    : isPlaybackPreviewing
-    ? 'Playback preview is active. Pause or jump phases to resume editing.'
     : null;
 
   const safeActivePhaseIndex = Math.max(
@@ -313,6 +313,10 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
   const currentBallOwnerObjectId = playbackFrame
     ? playbackFrame.ballOwnerObjectId
     : compiledPlayback.phaseStartOwners[displayPhaseIndex] || null;
+  const ballPosition = isWatching && playbackFrame
+    ? playbackFrame.ballPosition
+    : currentBallOwnerObjectId ? displayPositions[currentBallOwnerObjectId] : null;
+  const ballInFlight = isWatching && playbackFrame?.ballInFlight;
   const phaseWarnings = useMemo(
     () => (activePhase ? getPhaseActionWarnings(activePhase) : []),
     [activePhase]
@@ -369,7 +373,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
     const observer = new ResizeObserver(updateSize);
     observer.observe(container);
     return () => observer.disconnect();
-  }, [isPlayLoading, loadError]);
+  }, [isPlayLoading, loadError, isWatching]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -525,6 +529,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
 
   const startPlayback = useCallback(
     (fromPhaseIndex: number) => {
+      setEditorMode('watch');
       const clampedIndex = Math.max(
         0,
         Math.min(fromPhaseIndex, Math.max(0, play.diagram.phases.length - 1))
@@ -544,6 +549,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
     if (play.diagram.phases.length <= 1) {
       return;
     }
+    setEditorMode('watch');
 
     setPlaybackState((prev) => {
       const hasReachedEnd =
@@ -1419,7 +1425,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
         style={{ backgroundColor: themeChrome.shellBg }}
       >
       <div
-        className="rounded-[22px] border px-5 py-4"
+        className="lg:sticky lg:top-0 z-20 rounded-[22px] border px-5 py-4"
         style={{
           backgroundColor: themeChrome.panelBg,
           borderColor: themeChrome.borderColor,
@@ -1459,6 +1465,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {!isWatching && <>
             <button type="button" onClick={() => restoreEdit('undo')} disabled={!editingEnabled || !canUndo}
               aria-label="Undo last edit" title="Undo (Ctrl/Cmd+Z)"
               className="rounded-lg border px-3 py-2 text-sm disabled:opacity-40"
@@ -1467,8 +1474,9 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
               aria-label="Redo last edit" title="Redo (Ctrl/Cmd+Shift+Z)"
               className="rounded-lg border px-3 py-2 text-sm disabled:opacity-40"
               style={{ borderColor: themeChrome.borderColor, color: themeChrome.panelInk }}>Redo</button>
+            </>}
             <div
-              className="flex items-center gap-1 rounded-[10px] p-[3px]"
+              className={`${isWatching ? 'hidden lg:flex' : 'flex'} items-center gap-1 rounded-[10px] p-[3px]`}
               style={{ backgroundColor: themeChrome.chipBg }}
             >
               {PLAY_EDITOR_THEME_OPTIONS.map((option) => (
@@ -1493,27 +1501,54 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
             <button
               type="button"
               onClick={exportDiagram}
-              className="rounded-lg border px-3 py-2 text-sm font-semibold transition-colors hover:bg-white/5"
+              className={`${isWatching ? 'hidden lg:inline-flex' : ''} rounded-lg border px-3 py-2 text-sm font-semibold transition-colors hover:bg-white/5`}
               style={{
                 borderColor: themeChrome.borderColor,
                 color: themeChrome.panelInk,
               }}
             >
-              Export
+              Export image
             </button>
-            <button
+            <button type="button"
+              onClick={isWatching && (playbackState.isPlaying || playbackState.elapsedMs > 0) ? togglePlayback : handlePlayFullAnimation}
+              disabled={!canAnimate || isSaving}
+              className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-40">
+              {playbackState.isPlaying ? 'Pause animation' : isWatching && playbackState.elapsedMs > 0 ? 'Resume animation' : 'Play animation'}
+            </button>
+            {!isWatching && <button
               type="button"
               onClick={save}
-              disabled={isSaving || isLoading || !canEdit || isMobile || playbackState.isPlaying}
+              disabled={isSaving || isLoading || !canEdit || isMobile}
               aria-busy={isSaving || isLoading}
               className="rounded-lg bg-navy px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-navy-light disabled:opacity-50"
             >
               {isSaving ? 'Saving...' : play.id ? 'Save play' : 'Create play'}
-            </button>
+            </button>}
           </div>
         </div>
       </div>
 
+      <div className="flex flex-wrap items-center gap-3" style={{ color: themeChrome.panelInk }}>
+        <div role="group" aria-label="Play editor mode" className="inline-flex gap-1 rounded-xl p-1"
+          style={{ backgroundColor: themeChrome.panelBg }}>
+          <button type="button" aria-pressed={!isWatching} disabled={isSaving}
+            onClick={() => { jumpToPhase(safeActivePhaseIndex); setEditorMode('edit'); }}
+            className={`rounded-lg px-4 py-2 text-sm font-semibold ${!isWatching ? 'bg-navy text-white' : ''}`}>
+            {canEdit && !isMobile ? 'Edit play' : 'Diagram'}
+          </button>
+          <button type="button" aria-pressed={isWatching} disabled={!canAnimate || isSaving}
+            onClick={handlePlayFullAnimation}
+            className={`rounded-lg px-4 py-2 text-sm font-semibold ${isWatching ? 'bg-teal-700 text-white' : ''}`}>
+            Watch play
+          </button>
+        </div>
+        <span role="status" aria-live="polite" className="text-sm">
+          {isWatching ? `${isLastPhase && !playbackState.isPlaying ? 'Finished' : playbackState.isPlaying ? 'Playing' : 'Paused'} · Phase ${displayPhaseIndex + 1} of ${play.diagram.phases.length}`
+            : 'Select a player, add an action, then use Next phase to continue.'}
+        </span>
+      </div>
+
+      {!isWatching && <>
       <details className="rounded-[18px] border"
         style={{ backgroundColor: themeChrome.panelBg, borderColor: themeChrome.borderColor, color: themeChrome.panelInk }}>
         <summary className="cursor-pointer px-4 py-3 text-sm font-semibold">Play details — name, tags & description</summary>
@@ -1631,16 +1666,17 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
         </div>
       </div>
       </details>
+      </>}
 
-      {readOnlyMessage && (
+      {readOnlyMessage && !isWatching && (
         <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-sm text-amber-800">
           {readOnlyMessage}
         </div>
       )}
 
-      <div className="grid grid-cols-1 xl:grid-cols-[260px_1fr_300px] gap-4">
+      <div className={`grid grid-cols-1 gap-4 ${isWatching ? 'lg:grid-cols-[220px_minmax(0,1fr)]' : 'xl:grid-cols-[240px_minmax(0,1fr)_270px]'}`}>
         <aside
-          className="space-y-3 rounded-[22px] border p-3"
+          className={`min-w-0 space-y-3 rounded-[22px] border p-3 ${isWatching ? 'order-2 lg:order-none' : ''}`}
           style={{
             backgroundColor: themeChrome.panelBg,
             borderColor: themeChrome.borderColor,
@@ -1651,7 +1687,9 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
             <span className="text-xs" style={{ color: themeChrome.subtleInk }}>{play.diagram.phases.length}</span>
           </div>
 
-          <div className="space-y-2 max-h-[620px] overflow-y-auto pr-1">
+          <div className={isWatching
+            ? 'grid grid-flow-col auto-cols-[140px] gap-2 overflow-x-auto pb-1 lg:block lg:space-y-2 lg:max-h-[620px] lg:overflow-y-auto lg:pr-1'
+            : 'space-y-2 max-h-[620px] overflow-y-auto pr-1'}>
             {play.diagram.phases.map((phase, index) => (
               <div
                 key={phase.id}
@@ -1707,6 +1745,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
             ))}
           </div>
 
+          {!isWatching && <>
           <div className="grid grid-cols-3 gap-2 pt-2 border-t border-gray-200">
             <button
               onClick={() => duplicatePhase(true)}
@@ -1772,6 +1811,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
               ))}
             </select>
           </div>
+          </>}
         </aside>
 
         <div
@@ -1814,30 +1854,6 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 mb-3">
-            <button
-              onClick={togglePlayback}
-              disabled={!canAnimate}
-              className="rounded-lg px-2.5 py-1.5 text-xs disabled:opacity-50"
-              style={{
-                border: `1px solid ${themeChrome.fieldBorder}`,
-                backgroundColor: themeChrome.panelBg,
-                color: themeChrome.panelInk,
-              }}
-            >
-              {playbackState.isPlaying ? 'Pause' : 'Play'}
-            </button>
-            <button
-              onClick={handlePlayFullAnimation}
-              disabled={!canAnimate}
-              className="rounded-lg px-2.5 py-1.5 text-xs disabled:opacity-50"
-              style={{
-                border: `1px solid ${themeChrome.fieldBorder}`,
-                backgroundColor: themeChrome.panelBg,
-                color: themeChrome.panelInk,
-              }}
-            >
-              Play Full Animation
-            </button>
             <button
               onClick={handleRestartPlayback}
               disabled={!canAnimate}
@@ -2044,6 +2060,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                 })}
 
               {displayPhase.objects.map((object) => {
+                if (isWatching && object.type === 'ball') return null;
                 const displayPosition = displayPositions[object.id] || object.position;
                 const x = normalizedToStage(displayPosition.x, stageSize);
                 const y = normalizedToStage(displayPosition.y, stageSize);
@@ -2249,6 +2266,19 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                   </Fragment>
                 );
               })}
+              {ballPosition && (isWatching || !displayPhase.objects.some(object => object.type === 'ball')) && (
+                <>
+                  <Circle x={normalizedToStage(ballPosition.x, stageSize) + (ballInFlight ? 0 : 17)}
+                    y={normalizedToStage(ballPosition.y, stageSize) + (ballInFlight ? 0 : 17)}
+                    name="playback-ball" radius={9} fill="#f97316" stroke="#7c2d12" strokeWidth={1.5} listening={false} />
+                  <Line points={[
+                    normalizedToStage(ballPosition.x, stageSize) + (ballInFlight ? 0 : 17) - 7,
+                    normalizedToStage(ballPosition.y, stageSize) + (ballInFlight ? 0 : 17),
+                    normalizedToStage(ballPosition.x, stageSize) + (ballInFlight ? 0 : 17) + 7,
+                    normalizedToStage(ballPosition.y, stageSize) + (ballInFlight ? 0 : 17),
+                  ]} stroke="#7c2d12" strokeWidth={1} listening={false} />
+                </>
+              )}
               </Layer>
             </Stage>
             </div>
@@ -2265,7 +2295,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
               style={{ backgroundColor: themeChrome.fieldBg, borderColor: themeChrome.fieldBorder, color: themeChrome.panelInk }} />
           </div>
 
-          {!isMobile && (
+          {!isMobile && !isWatching && (
             <div
               className="mt-3 space-y-3 rounded-[18px] border p-3"
               style={{
@@ -2442,7 +2472,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
           )}
         </div>
 
-        <aside className="bg-white rounded-lg border border-gray-200 p-3 space-y-4">
+        {!isWatching && <aside className="bg-white rounded-lg border border-gray-200 p-3 space-y-4">
           <section className="space-y-2">
             <h2 className="text-sm font-semibold text-gray-900">Add Actions</h2>
             <label className="block space-y-1 text-xs text-gray-600">
@@ -2743,7 +2773,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
             <p className="text-xs text-gray-600">Current version: {play.version}</p>
             <p className="text-xs text-gray-600">Tags: {allTags.join(', ') || 'none'}</p>
           </section>
-        </aside>
+        </aside>}
       </div>
       </div>
 

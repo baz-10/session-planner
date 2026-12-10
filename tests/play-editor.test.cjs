@@ -336,7 +336,7 @@ test('the full example and phase coaching notes survive create and reopen', asyn
 test('full playback ends on the final phase instead of leaving the penultimate phase selected', async () => {
   const env = setup();
   const root = await env.render({ initialTemplateId: 'horns_spain' });
-  await act(async () => button(root, 'Play Full Animation').props.onClick());
+  await act(async () => button(root, 'Play animation').props.onClick());
   const frame = async time => {
     await act(async () => {
       const callbacks = [...animationFrames.values()];
@@ -348,7 +348,7 @@ test('full playback ends on the final phase instead of leaving the penultimate p
   await frame(30000);
   const notes = root.root.findAllByType('textarea').find(node => node.props['aria-label'] === 'Phase coaching notes');
   assert.match(notes.props.value, /^End of the example/);
-  assert.equal(button(root, 'Play').props.disabled, false);
+  assert.equal(button(root, 'Play animation').props.disabled, false);
   assert.equal(button(root, 'Next').props.disabled, true);
 });
 
@@ -359,4 +359,56 @@ test('adding the next phase selects it and remains editable', async () => {
   assert.ok(text(root.toJSON()).includes('Phase 2 — coaching notes'));
   const notes = root.root.findAllByType('textarea').find(node => node.props['aria-label'] === 'Phase coaching notes');
   assert.equal(notes.props.disabled, false);
+});
+
+test('Watch play runs without editing tools and Edit play restores the current diagram', async () => {
+  const env = setup();
+  const root = await env.render({ initialTemplateId: 'horns_spain' });
+  await act(async () => button(root, 'Watch play').props.onClick());
+  assert.equal(button(root, 'Pass'), undefined);
+  assert.ok(button(root, 'Pause animation'));
+  const notes = () => root.root.findAllByType('textarea').find(node => node.props['aria-label'] === 'Phase coaching notes');
+  assert.equal(notes().props.disabled, true);
+  await act(async () => button(root, 'Pause animation').props.onClick());
+  await act(async () => button(root, 'Edit play').props.onClick());
+  assert.equal(notes().props.disabled, false);
+  assert.ok(button(root, 'Pass'));
+  assert.equal(env.backend.writes.length, 0);
+});
+
+test('the ball travels between passer and receiver at the scheduled speed', () => {
+  const env = setup();
+  const { compilePlayPlayback, getTransitionFrame } = env.load(path.join(sourceRoot, 'src/lib/plays/play-animation'));
+  const doc = fixture().diagram;
+  doc.phases[0].ballOwnerObjectId = 'one';
+  doc.phases[0].objects.push({ id: 'two', type: 'offense_player', position: { x: 700, y: 300 } });
+  doc.phases[0].actions = [{ id: 'pass', type: 'pass', fromObjectId: 'one', toObjectId: 'two',
+    from: { x: 400, y: 650 }, to: { x: 700, y: 300 }, animation: { trigger: 'after_previous', durationMs: 1000 } }];
+  doc.phases.push({ ...doc.phases[0], id: 'phase-2', actions: [], ballOwnerObjectId: 'two' });
+  const transition = compilePlayPlayback(doc).transitions[0];
+  const middle = getTransitionFrame(transition, 500);
+  assert.equal(middle.ballInFlight, true);
+  assert.deepEqual(middle.ballPosition, { x: 550, y: 475 });
+  const received = getTransitionFrame(transition, 1000);
+  assert.equal(received.ballInFlight, false);
+  assert.equal(received.ballOwnerObjectId, 'two');
+  assert.deepEqual(received.ballPosition, { x: 700, y: 300 });
+  assert.deepEqual(getTransitionFrame(compilePlayPlayback(doc, 2).transitions[0], 250).ballPosition, middle.ballPosition);
+});
+
+test('the ball follows a dribble and leaves the player during a shot', () => {
+  const env = setup();
+  const { compilePlayPlayback, getTransitionFrame } = env.load(path.join(sourceRoot, 'src/lib/plays/play-animation'));
+  const doc = fixture().diagram;
+  doc.phases[0].ballOwnerObjectId = 'one';
+  doc.phases[0].actions = [{ id: 'dribble', type: 'dribble', fromObjectId: 'one',
+    from: { x: 400, y: 650 }, to: { x: 500, y: 500 }, animation: { trigger: 'after_previous', durationMs: 1000 } }];
+  doc.phases.push({ ...doc.phases[0], id: 'phase-2', actions: [] });
+  let transition = compilePlayPlayback(doc).transitions[0];
+  assert.deepEqual(getTransitionFrame(transition, 500).ballPosition, { x: 450, y: 575 });
+  doc.phases[0].actions[0] = { ...doc.phases[0].actions[0], type: 'shot', to: { x: 500, y: 138 } };
+  transition = compilePlayPlayback(doc).transitions[0];
+  assert.deepEqual(getTransitionFrame(transition, 500).ballPosition, { x: 450, y: 394 });
+  assert.equal(getTransitionFrame(transition, 500).ballInFlight, true);
+  assert.equal(getTransitionFrame(transition, 1200).ballPosition, null);
 });
