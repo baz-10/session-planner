@@ -75,6 +75,7 @@ import 'konva/lib/shapes/Image';
 import 'konva/lib/shapes/Line';
 import 'konva/lib/shapes/Rect';
 import 'konva/lib/shapes/Text';
+import type { Group as KonvaGroup } from 'konva/lib/Group';
 
 const NORMALIZED_SIZE = 1000;
 const DESKTOP_STAGE_SIZE = 720;
@@ -100,6 +101,13 @@ interface PlaybackState {
   phaseIndex: number;
   elapsedMs: number;
   finished?: boolean;
+}
+
+function formatPlaybackTime(elapsedMs: number): string {
+  const tenths = Math.floor(elapsedMs / 100);
+  const minutes = Math.floor(tenths / 600);
+  const seconds = String(Math.floor(tenths / 10) % 60).padStart(2, '0');
+  return `${minutes}:${seconds}.${tenths % 10}`;
 }
 
 function uid(prefix: string): string {
@@ -217,6 +225,7 @@ function defaultStateFromTemplate(template: PlayTemplate): EditablePlayState {
 export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
   const router = useRouter();
   const stageRef = useRef<any>(null);
+  const possessionBallRef = useRef<KonvaGroup>(null);
   const courtContainerRef = useRef<HTMLDivElement | null>(null);
   const rafRef = useRef<number | null>(null);
   const lastFrameTsRef = useRef<number | null>(null);
@@ -281,8 +290,20 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
   const activePhase = play.diagram.phases[safeActivePhaseIndex] || play.diagram.phases[0];
 
   const compiledPlayback = useMemo(
-    () => compilePlayPlayback(play.diagram, playbackSpeed),
-    [play.diagram, playbackSpeed]
+    () => compilePlayPlayback(play.diagram),
+    [play.diagram]
+  );
+  const phaseStartTimes = useMemo(() => {
+    const starts = [0];
+    for (const transition of compiledPlayback.transitions) {
+      starts.push(starts[starts.length - 1] + transition.timeline.totalDurationMs);
+    }
+    return starts;
+  }, [compiledPlayback.transitions]);
+  const totalPlaybackMs = phaseStartTimes[phaseStartTimes.length - 1];
+  const playbackPositionMs = Math.min(
+    totalPlaybackMs,
+    (phaseStartTimes[playbackState.phaseIndex] ?? 0) + playbackState.elapsedMs
   );
   const activeTransition = compiledPlayback.transitions[playbackState.phaseIndex];
   const playbackFrame = useMemo(() => {
@@ -557,6 +578,19 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
     [play.diagram.phases.length]
   );
 
+  const seekPlayback = (timeMs: number) => {
+    const position = Math.max(0, Math.min(timeMs, totalPlaybackMs));
+    const nextPhase = phaseStartTimes.findIndex(start => start > position);
+    const phaseIndex = nextPhase === -1 ? phaseStartTimes.length - 1 : nextPhase - 1;
+    stopAnimationLoop();
+    setActivePhaseIndex(phaseIndex);
+    setPlaybackState({
+      isPlaying: false,
+      phaseIndex,
+      elapsedMs: position - phaseStartTimes[phaseIndex],
+    });
+  };
+
   const togglePlayback = useCallback(() => {
     if (play.diagram.phases.length <= 1) {
       return;
@@ -619,11 +653,11 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
         }
 
         let nextPhaseIndex = prev.phaseIndex;
-        let nextElapsed = prev.elapsedMs + deltaMs;
+        let nextElapsed = prev.elapsedMs + deltaMs * playbackSpeed;
 
         while (nextPhaseIndex < transitions.length) {
           const transitionDuration = transitions[nextPhaseIndex].timeline.totalDurationMs;
-          if (nextElapsed <= transitionDuration) {
+          if (nextElapsed < transitionDuration) {
             break;
           }
 
@@ -656,6 +690,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
     compiledPlayback.transitions,
     play.diagram.phases.length,
     playbackState.isPlaying,
+    playbackSpeed,
     stopAnimationLoop,
   ]);
 
@@ -1930,6 +1965,21 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
             </div>
           </div>
 
+          {isWatching && (
+            <div className="mb-3 space-y-1">
+              <div className="flex justify-between gap-2 text-xs" style={{ color: themeChrome.panelInk }}>
+                <label htmlFor="animation-timeline">Animation timeline</label>
+                <span className="tabular-nums">{formatPlaybackTime(playbackPositionMs)} / {formatPlaybackTime(totalPlaybackMs)}</span>
+              </div>
+              <input id="animation-timeline" type="range" min={0} max={Math.ceil(totalPlaybackMs)} step={1}
+                value={Math.round(playbackPositionMs)}
+                aria-valuetext={`${(playbackPositionMs / 1000).toFixed(1)} of ${(totalPlaybackMs / 1000).toFixed(1)} seconds, phase ${displayPhaseIndex + 1}`}
+                onChange={event => seekPlayback(Number(event.target.value))}
+                className="block h-6 w-full cursor-ew-resize accent-teal-600"
+              />
+            </div>
+          )}
+
           <div ref={courtContainerRef} className="flex min-w-0 items-center justify-center">
             <div
               className="overflow-hidden rounded-[18px]"
@@ -2166,11 +2216,24 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                 const labelSize = isBall ? Math.max(10, Math.round(radius * 0.62)) : Math.max(12, Math.round(radius * 0.75));
 
                 return (
-                  <Fragment key={object.id}>
+                  <Group key={object.id} name={`token-${object.id}`} x={x} y={y}
+                    draggable={editingEnabled}
+                    onDragMove={event => {
+                      if (isBallOwner) possessionBallRef.current?.position({
+                        x: event.target.x() + ballOffset,
+                        y: event.target.y() + ballOffset,
+                      });
+                    }}
+                    onDragEnd={event => handleObjectDrag(object.id, event.target.x(), event.target.y())}
+                    onClick={event => {
+                      event.cancelBubble = true;
+                      if (!editingEnabled) return;
+                      setSelectedObjectId(object.id);
+                      setSelectedActionId(null);
+                    }}
+                  >
                     {isBallOwner && (
                       <Circle
-                        x={x}
-                        y={y}
                         radius={radius + 12}
                         stroke="#f59e0b"
                         strokeWidth={3}
@@ -2180,8 +2243,6 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                     )}
                     {selected && (
                       <Circle
-                        x={x}
-                        y={y}
                         radius={radius + 6}
                         stroke="#2563eb"
                         strokeWidth={2}
@@ -2191,16 +2252,12 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                     )}
                     {tokenAppearance.haloFill && (
                       <Circle
-                        x={x}
-                        y={y}
                         radius={30}
                         fill={tokenAppearance.haloFill}
                         listening={false}
                       />
                     )}
                     <Circle
-                      x={x}
-                      y={y}
                       radius={radius}
                       fill={tokenFill}
                       stroke={tokenStroke}
@@ -2208,18 +2265,9 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                       shadowColor="rgba(15, 23, 42, 0.22)"
                       shadowBlur={5}
                       shadowOffsetY={1}
-                      draggable={editingEnabled}
-                      onDragEnd={(event) => handleObjectDrag(object.id, event.target.x(), event.target.y())}
-                      onClick={(event) => {
-                        event.cancelBubble = true;
-                        setSelectedObjectId(object.id);
-                        setSelectedActionId(null);
-                      }}
                     />
                     {(isOffense || isDefense) && (
                       <Circle
-                        x={x}
-                        y={y}
                         radius={Math.max(5, radius - 4)}
                         stroke={
                           tokenAppearance.innerStroke ||
@@ -2232,13 +2280,13 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                     {isBall && (
                       <>
                         <Line
-                          points={[x - radius * 0.65, y, x + radius * 0.65, y]}
+                          points={[-radius * 0.65, 0, radius * 0.65, 0]}
                           stroke={tokenAppearance.lineAccent || 'rgba(124, 45, 18, 0.75)'}
                           strokeWidth={1.6}
                           listening={false}
                         />
                         <Line
-                          points={[x, y - radius * 0.65, x, y + radius * 0.65]}
+                          points={[0, -radius * 0.65, 0, radius * 0.65]}
                           stroke={tokenAppearance.lineAccent || 'rgba(124, 45, 18, 0.75)'}
                           strokeWidth={1.6}
                           listening={false}
@@ -2247,8 +2295,8 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                     )}
                     {displayLabel && (
                       <Text
-                        x={x - radius}
-                        y={y - radius}
+                        x={-radius}
+                        y={-radius}
                         width={radius * 2}
                         height={radius * 2}
                         align="center"
@@ -2260,11 +2308,11 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                         listening={false}
                       />
                     )}
-                  </Fragment>
+                  </Group>
                 );
               })}
               {ballPosition && (isWatching || !displayPhase.objects.some(object => object.type === 'ball')) && (
-                <Group name="possession-ball" x={ballX} y={ballY}
+                <Group ref={possessionBallRef} name="possession-ball" x={ballX} y={ballY}
                   draggable={editingEnabled} listening={editingEnabled}
                   onMouseDown={event => { event.cancelBubble = true; }}
                   onTouchStart={event => { event.cancelBubble = true; }}
