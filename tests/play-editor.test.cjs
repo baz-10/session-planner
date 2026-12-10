@@ -215,7 +215,9 @@ test('dragging a player moves attached action endpoints and persists the result'
     { id: 'later-screen', type: 'screen', fromObjectId: 'one', from: { x: 500, y: 200 }, to: { x: 550, y: 200 } },
   ];
   const root = await env.render();
-  const token = root.root.findAllByType('Circle').find(node => node.props.draggable && node.props.radius === 20 && node.props.x === 288 && node.props.y === 468);
+  const token = root.root.findByProps({ name: 'token-one' });
+  assert.equal(token.props.draggable, true);
+  assert.equal(token.findByType('Text').props.text, '1');
   await act(async () => token.props.onDragEnd({ target: { x: () => 360, y: () => 360 } }));
   await act(async () => button(root, 'Save play').props.onClick());
   const saved = env.backend.writes[0].updates.diagram.phases[0];
@@ -389,6 +391,40 @@ test('adding the next phase selects it and remains editable', async () => {
   assert.ok(text(root.toJSON()).includes('Phase 2 — coaching notes'));
   const notes = root.root.findAllByType('textarea').find(node => node.props['aria-label'] === 'Phase coaching notes');
   assert.equal(notes.props.disabled, false);
+});
+
+test('the timeline seeks inside a pass, across phases, and to the last diagram', async () => {
+  const env = setup();
+  const root = await env.render({ initialTemplateId: 'horns_spain' });
+  await act(async () => button(root, 'Watch play').props.onClick());
+  const slider = () => root.root.findByProps({ id: 'animation-timeline' });
+  const seek = async (value) => act(async () => slider().props.onChange({ target: { value } }));
+  const status = () => text(root.root.findByProps({ role: 'status' }));
+  const ball = () => root.root.findByProps({ name: 'possession-ball' }).props;
+
+  await act(async () => button(root, 'Play animation').props.onClick());
+  await seek(550);
+  assert.equal(status(), 'Paused · Phase 1 of 6');
+  // The 1,100 ms opening pass runs from (500, 800) to (360, 450).
+  assert.ok(Math.abs(ball().x - 309.6) < 0.01);
+  assert.ok(Math.abs(ball().y - 450) < 0.01);
+  assert.equal(slider().props.value, 550);
+  const speed = root.root.findAllByType('select').find(node => node.props.value === 1);
+  await act(async () => speed.props.onChange({ target: { value: '2' } }));
+  assert.equal(slider().props.value, 550);
+  assert.ok(Math.abs(ball().x - 309.6) < 0.01);
+  await act(async () => button(root, 'Resume animation').props.onClick());
+  assert.equal(status(), 'Playing · Phase 1 of 6');
+  assert.equal(slider().props.value, 550);
+
+  await seek(2750);
+  assert.equal(status(), 'Paused · Phase 2 of 6');
+  await seek(slider().props.max);
+  assert.equal(status(), 'Paused · Phase 6 of 6');
+  assert.equal(button(root, 'Next').props.disabled, true);
+  await seek(0);
+  assert.equal(status(), 'Paused · Phase 1 of 6');
+  assert.equal(env.backend.writes.length, 0);
 });
 
 test('Watch play opens paused and phase navigation seeks without changing the play', async () => {
