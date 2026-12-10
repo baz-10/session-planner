@@ -405,8 +405,13 @@ test('Watch play opens paused and phase navigation seeks without changing the pl
   await act(async () => button(root, 'Play animation').props.onClick());
   assert.equal(status(), 'Playing · Phase 2 of 6');
   await act(async () => button(root, 'Next').props.onClick());
-  assert.equal(status(), 'Paused · Phase 3 of 6');
+  assert.equal(status(), 'Playing · Phase 3 of 6');
   await act(async () => button(root, 'Prev').props.onClick());
+  assert.equal(status(), 'Playing · Phase 2 of 6');
+  await act(async () => button(root, 'Restart').props.onClick());
+  assert.equal(status(), 'Playing · Phase 1 of 6');
+  await act(async () => button(root, 'Pause animation').props.onClick());
+  await act(async () => button(root, 'Next').props.onClick());
   assert.equal(status(), 'Paused · Phase 2 of 6');
   await act(async () => button(root, 'Restart').props.onClick());
   assert.equal(status(), 'Paused · Phase 1 of 6');

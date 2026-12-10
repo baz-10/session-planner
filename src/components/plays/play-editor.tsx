@@ -521,18 +521,20 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
   }, [editingEnabled, canUndo, canRedo, undo, redo, markChanged]);
 
   const jumpToPhase = useCallback(
-    (nextPhaseIndex: number) => {
+    (nextPhaseIndex: number, keepPlaying = false) => {
       const clampedIndex = Math.max(
         0,
         Math.min(nextPhaseIndex, Math.max(0, play.diagram.phases.length - 1))
       );
+      const isPlaying = keepPlaying && clampedIndex < play.diagram.phases.length - 1;
       setActivePhaseIndex(clampedIndex);
       setPlaybackState({
-        isPlaying: false,
+        isPlaying,
         phaseIndex: clampedIndex,
         elapsedMs: 0,
       });
-      stopAnimationLoop();
+      if (isPlaying) lastFrameTsRef.current = null;
+      else stopAnimationLoop();
     },
     [play.diagram.phases.length, stopAnimationLoop]
   );
@@ -1710,7 +1712,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
                 }}
               >
                 <button
-                  onClick={() => jumpToPhase(index)}
+                  onClick={() => jumpToPhase(index, playbackState.isPlaying)}
                   aria-label={`Open phase ${index + 1}: ${phase.name}`}
                   aria-current={index === safeActivePhaseIndex ? 'step' : undefined}
                   className="w-full text-left"
@@ -1865,9 +1867,9 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
 
           <div className="flex flex-wrap items-center gap-2 mb-3">
             <button
-              onClick={() => jumpToPhase(0)}
+              onClick={() => jumpToPhase(0, playbackState.isPlaying)}
               disabled={!canAnimate || (isFirstPhase && !isPlaybackPreviewing)}
-              title="Return to phase 1 and pause"
+              title="Return to the start of phase 1"
               className="rounded-lg px-2.5 py-1.5 text-xs disabled:opacity-50"
               style={{
                 border: `1px solid ${themeChrome.fieldBorder}`,
@@ -1878,7 +1880,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
               Restart
             </button>
             <button
-              onClick={() => jumpToPhase(navigationPhaseIndex - 1)}
+              onClick={() => jumpToPhase(navigationPhaseIndex - 1, playbackState.isPlaying)}
               disabled={isFirstPhase}
               title="Go to the start of the previous phase"
               className="rounded-lg px-2 py-1.5 text-xs disabled:opacity-50"
@@ -1891,7 +1893,7 @@ export function PlayEditor({ playId, initialTemplateId }: PlayEditorProps) {
               Prev
             </button>
             <button
-              onClick={() => jumpToPhase(navigationPhaseIndex + 1)}
+              onClick={() => jumpToPhase(navigationPhaseIndex + 1, playbackState.isPlaying)}
               disabled={isLastPhase}
               title="Go to the start of the next phase"
               className="rounded-lg px-2 py-1.5 text-xs disabled:opacity-50"
