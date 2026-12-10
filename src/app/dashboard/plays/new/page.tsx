@@ -1,13 +1,14 @@
 'use client';
 
-import { useEffect } from 'react';
+import { Suspense, useEffect } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '@/contexts/auth-context';
 import { PlayEditorShell } from '@/components/plays/play-editor-shell';
 
-export default function NewPlayPage() {
+function NewPlayContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { user, isLoading, currentTeam, teamMemberships } = useAuth();
 
   const membership = teamMemberships.find((item) => item.team.id === currentTeam?.id);
@@ -47,7 +48,11 @@ export default function NewPlayPage() {
 
   return (
     <div className="min-h-full bg-[#f8fafc] p-3 md:p-4">
-      <PlayEditorShell />
+      <PlayEditorShell initialTemplateId={searchParams.get('template') || undefined} />
     </div>
   );
+}
+
+export default function NewPlayPage() {
+  return <Suspense fallback={<div role="status" className="p-8">Loading editor…</div>}><NewPlayContent /></Suspense>;
 }

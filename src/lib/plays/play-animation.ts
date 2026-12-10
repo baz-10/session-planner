@@ -55,6 +55,8 @@ export interface CompiledPlayback {
 export interface TransitionFrame {
   positions: PositionMap;
   ballOwnerObjectId: string | null;
+  ballPosition: Point2D | null;
+  ballInFlight: boolean;
   actionProgress: number;
   settleProgress: number;
   isSettleSegment: boolean;
@@ -513,6 +515,7 @@ export function getTransitionFrame(
     return {
       positions,
       ballOwnerObjectId: owner,
+      ...getBallFrame(transition, clampedElapsed, positions),
       actionProgress: clampProgress(actionProgress),
       settleProgress: 0,
       isSettleSegment: false,
@@ -525,15 +528,48 @@ export function getTransitionFrame(
       ? settleElapsed / transition.timeline.settleDurationMs
       : 1;
 
-  return {
-    positions: interpolatePositionMaps(
+  const positions = interpolatePositionMaps(
       transition.postActionPositions,
       transition.targetPositions,
       settleProgress
-    ),
+    );
+  return {
+    positions,
     ballOwnerObjectId: transition.endOwnerObjectId,
+    ...getBallFrame(transition, clampedElapsed, positions),
     actionProgress: 1,
     settleProgress: clampProgress(settleProgress),
     isSettleSegment: true,
   };
+}
+
+function getBallFrame(
+  transition: CompiledTransition,
+  elapsedMs: number,
+  positions: PositionMap
+): Pick<TransitionFrame, 'ballPosition' | 'ballInFlight'> {
+  const ballActions = transition.timeline.scheduledActions.filter(
+    ({ action, startMs }) => startMs <= elapsedMs &&
+      (isPossessionTransferAction(action) || action.type === 'shot')
+  );
+  const latest = ballActions[ballActions.length - 1];
+  if (latest && elapsedMs < latest.endMs) {
+    const startPositions = applyMovementActionsAtTime(
+      transition.basePositions, transition.timeline.scheduledActions, latest.startMs
+    );
+    const endPositions = applyMovementActionsAtTime(
+      transition.basePositions, transition.timeline.scheduledActions, latest.endMs
+    );
+    const from = (latest.action.fromObjectId && startPositions[latest.action.fromObjectId]) || latest.action.from;
+    const to = (latest.action.toObjectId && endPositions[latest.action.toObjectId]) || latest.action.to;
+    return {
+      ballPosition: interpolatePoint(from, to, (elapsedMs - latest.startMs) / latest.durationMs),
+      ballInFlight: true,
+    };
+  }
+  if (latest?.action.type === 'shot') return { ballPosition: null, ballInFlight: false };
+  const owner = resolveBallOwnerAtTime(
+    transition.startOwnerObjectId, transition.timeline.scheduledActions, elapsedMs
+  );
+  return { ballPosition: owner ? positions[owner] || null : null, ballInFlight: false };
 }

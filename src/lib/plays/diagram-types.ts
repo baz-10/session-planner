@@ -52,6 +52,7 @@ export interface PlayAction {
 export interface PlayPhase {
   id: string;
   name: string;
+  notes?: string;
   objects: PlayObject[];
   actions: PlayAction[];
   ballOwnerObjectId?: string | null;

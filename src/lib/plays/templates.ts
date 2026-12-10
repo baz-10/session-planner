@@ -5,6 +5,7 @@ import type {
   PlayPhase,
   PlayType,
 } from './diagram-types';
+import { createHornsSpainExample } from './example-play';
 
 export interface PlayTemplate {
   id: string;
@@ -103,6 +104,7 @@ function fromObjects(
 
 export const CORE_PLAY_TEMPLATES: PlayTemplate[] = [
   fromObjects('empty', 'Empty', 'Blank court to draw from scratch.', 'offense', 'half_court', ['empty'], []),
+  createHornsSpainExample(),
   fromObjects('traditional', 'Traditional', 'Classic balanced half-court alignment.', 'offense', 'half_court', ['traditional'], halfCourtSpacing),
   fromObjects('five_out', '5 Out', 'Perimeter spacing with no low-post anchor.', 'offense', 'half_court', ['5-out', 'spacing'], [
     offense('1', 500, 770),
